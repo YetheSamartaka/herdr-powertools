@@ -50,7 +50,7 @@ import { collectorPath, runLocal } from "./local-run.js";
 import { prepareRemote, runRemote } from "./remote-run.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, rulesSig, seen as seenList } from "./model-rules.js";
 import { AGENTS as AGENT_LIST, AGENT_IDS, QUOTA_AGENT_IDS, agentOf, agentsOn, COLLECT_DEVCONTAINERS } from "./usage-agents.js";
-import { beginCheck, beginCodexCheck, codexFiveHour, hostName, quotaPrefs, quotaFlags, subscriptionName, collectionKey, linkedViewAt, visibleAgy } from "./subscriptions.js";
+import { beginCheck, beginCodexCheck, codexFiveHour, hostName, quotaPrefs, quotaFlags, subscriptionName, collectionKey, linkedViewAt, visibleAgy, CODEX_PRIMARY, SIDEBAR_HIDDEN, codexAccountRow } from "./subscriptions.js";
 import { simpleMode, modeRevision } from "./usage-mode.js";
 import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
@@ -443,7 +443,7 @@ export default class Usage extends View {
     this.modelsScroll = ScrollHandle.new();
     this.range = "week";
     this.filter = null;
-    this.focus = null;      // the weekly limit the chart shows: "claude", "codex", or null (the one most in danger)
+    this.focus = quotaPrefs(shared).codexPrimary;      // the weekly limit the chart shows: the chosen primary Codex account, else "codex"
     this.snap = null;       // what is shown: see collect()
     this.data = null;       // the rows of the last collection, for filters; never drawn
     this.cache = new Map(); // `${range}|${filter}` → rangeView, for this.data
@@ -1171,7 +1171,43 @@ export default class Usage extends View {
     const w = this.reading().weeks;
     if (this.focus === "agy") return this.weekly().find(id => id.startsWith("agy:")) ?? this.reading().worst;
     if (this.focus && w[this.focus] && this.weekly().includes(this.focus)) return this.focus;
+    const primary = quotaPrefs(shared).codexPrimary;
+    if (primary && w[primary] && this.weekly().includes(primary)) return primary;
     return this.reading().worst;
+  }
+
+  setCodexPrimary(id) {
+    if (!codexAccountRow(id)) return;
+    setShared(CODEX_PRIMARY, id);
+    this.focus = id;
+  }
+
+  showInSidebar(id) {
+    const next = { ...(shared(SIDEBAR_HIDDEN) ?? {}) };
+    delete next[id];
+    setShared(SIDEBAR_HIDDEN, next);
+  }
+
+  hideFromSidebar(id) {
+    if (!codexAccountRow(id)) return;
+    setShared(SIDEBAR_HIDDEN, { ...(shared(SIDEBAR_HIDDEN) ?? {}), [id]: true });
+  }
+
+  codexAccountControls(t, id) {
+    if (!codexAccountRow(id)) return null;
+    const prefs = quotaPrefs(shared);
+    const primary = prefs.codexPrimary === id;
+    const hidden = prefs.sidebarHidden?.[id] === true;
+    const chip = (key, label, action, on = false) => div().id(key).flex_none().px(6).py(1).rounded(4)
+      .text_size(11).cursor_pointer().tab_index(0).role("button").accessibility_label(label)
+      .text_color(on ? t.foreground : t.muted).bg(on ? t.raised : "#00000000")
+      .hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { cx.stop_propagation(); action(); cx.notify(); })
+      .child(label);
+    return h_flex().flex_none().gap(6).items_center()
+      .child(chip(`usage-primary-${id}`, primary ? "Primary" : "Set primary", () => this.setCodexPrimary(id), primary))
+      .child(chip(`usage-sidebar-${id}`, hidden ? "Show in sidebar" : "Hide in sidebar",
+        () => hidden ? this.showInSidebar(id) : this.hideFromSidebar(id), hidden));
   }
 
   // How old Claude's reading is (or another agent's), in ms (null without one).
@@ -1381,6 +1417,10 @@ export default class Usage extends View {
     if (dryWords && !dryInside) row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(dim ? t.dim : tone).child(dryWords));
     if (endWords && !endInside && W) row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(t.muted).child(endWords));
     row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(dim ? t.dim : t.muted).child(out ? `until ${whenShort(b.resets, now)}` : `resets ${whenShort(b.resets, now)}`));
+    if (r.week) {
+      const controls = this.codexAccountControls(t, r.agent);
+      if (controls) row1.child(controls);
+    }
     const el = v_flex().id(`usage-ruler-${r.id}`).flex_none().cursor_pointer()
       .on_click((_e, cx) => { this.focus = r.agent; cx.notify(); })
       .child(row1);

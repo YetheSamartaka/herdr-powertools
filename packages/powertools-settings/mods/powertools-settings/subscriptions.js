@@ -7,6 +7,8 @@ import { project, machine } from "./alias.js";
 export const HIDDEN_QUOTAS = "agent-usage.hiddenQuotas";
 export const QUOTA_LINKS = "agent-usage.quotaLinks";
 export const CODEX_SOURCES = "agent-usage.codexSources";
+export const CODEX_PRIMARY = "agent-usage.codexPrimary";
+export const SIDEBAR_HIDDEN = "agent-usage.sidebarHidden";
 const codexEnabled = shared => shared(CODEX_QUOTA_NETWORK) === true && agentOn(shared, "codex");
 export function quotaPrefs(shared) {
   const codexOnline = codexEnabled(shared);
@@ -21,8 +23,12 @@ export function quotaPrefs(shared) {
     hidden: shared(HIDDEN_QUOTAS) ?? {},
     links: shared(QUOTA_LINKS) ?? {},
     masked: shared("names.hidden") === true,
+    codexPrimary: typeof shared(CODEX_PRIMARY) === "string" ? shared(CODEX_PRIMARY) : "codex",
+    sidebarHidden: shared(SIDEBAR_HIDDEN) ?? {},
   };
 }
+
+export const codexAccountRow = (id) => id === "codex" || (typeof id === "string" && id.startsWith("q:codex:"));
 
 // File source slugs are lower case. Keep CLI identities outside that namespace.
 const CODEX_CLI = "cli:codex:";
@@ -315,7 +321,10 @@ export function subscriptionReadings(native, quotas = [], prefs = {}, now = Date
   const out = [];
   for (const [id, rows] of groups) {
     if (!prefs.showHidden && hidden[id] === true) continue;
-    const name = id.startsWith("agy:") ? rows[0].label : subscriptionName(id, masked);
+    const labeled = rows.find((r) => typeof r.label === "string" && r.label);
+    const name = id.startsWith("agy:") ? rows[0].label
+      : labeled && rows.every((r) => r.source) ? labeled.label
+      : subscriptionName(id, masked);
     if (rows.length === 1 && !rows[0].source) {
       out.push({ ...rows[0], id, name });
       continue;

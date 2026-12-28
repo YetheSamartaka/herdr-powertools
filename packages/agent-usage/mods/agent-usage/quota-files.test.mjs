@@ -28,6 +28,37 @@ function fixture(t) {
   return { home, dir, state, put, run };
 }
 
+test('VS Code Codex accounts become separate quota readings without tokens', t => {
+  const { home, run } = fixture(t);
+  const dir = process.platform === 'win32'
+    ? path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'globalStorage', 'wannanbigpig.codex-accounts-manager')
+    : process.platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'wannanbigpig.codex-accounts-manager')
+      : path.join(home, '.config', 'Code', 'User', 'globalStorage', 'wannanbigpig.codex-accounts-manager');
+  fs.mkdirSync(dir, { recursive: true });
+  const hourReset = Math.floor((now + 2 * 60 * minute) / 1000);
+  const weekReset = Math.floor((now + 2 * day) / 1000);
+  fs.writeFileSync(path.join(dir, 'accounts-index.json'), JSON.stringify({
+    accounts: [
+      { id: 'codex_one', accountId: 'acct-one', accountName: 'Personal', email: 'personal@example.com', lastQuotaAt: now,
+        token: 'secret-token',
+        quotaSummary: { hourlyPercentage: 40, hourlyResetTime: hourReset, hourlyWindowPresent: true,
+          weeklyPercentage: 70, weeklyResetTime: weekReset, weeklyWindowPresent: true,
+          rawData: { rate_limit: { primary_window: { used_percent: 60 }, secondary_window: { used_percent: 30 } } } } },
+      { id: 'codex_two', accountId: 'acct-two', accountName: 'Work', email: 'work@example.com', lastQuotaAt: now,
+        quotaSummary: { weeklyPercentage: 10, weeklyResetTime: weekReset, weeklyWindowPresent: true, hourlyWindowPresent: false } },
+    ],
+  }));
+  const doc = run(now, '--limits', '--no-state');
+  assert.equal(doc.quotas.length, 2);
+  assert.deepEqual(doc.quotas.map(q => [q.source, q.provider, q.account, q.label, q.email, q.week.pct, q.fiveHour?.pct ?? null]), [
+    ['vscode', 'codex', 'personal', 'Codex · Personal', 'personal@example.com', 30, 60],
+    ['vscode', 'codex', 'work', 'Codex · Work', 'work@example.com', 90, null],
+  ]);
+  assert.equal(doc.quotas.every(q => typeof q.acct === 'string' && q.acct.length === 64 && !JSON.stringify(q).includes('token') && !JSON.stringify(q).includes('secret')), true);
+  assert.equal(run(now, '--limits', '--no-state', '--no-codex').quotas, undefined);
+});
+
 test('quota imports are independent of session switches, sanitized and identical in both reads', t => {
   const { home, state, put, run } = fixture(t);
   const five = { v: 1, provider: 'example', source: 'tool', account: '2-work', at: now,

@@ -17,7 +17,7 @@ On Windows, if you selected a WSL distribution for **This computer**, install No
 | App | Session usage | Where limits come from |
 |---|---|---|
 | Claude Code | Transcripts and reported costs | [Statusline cache](#set-up-claude-code) for weekly and five-hour limits. A helper is included. |
-| Codex | Session files and estimated costs | Account limits from sessions or an optional [online check](#online-quota-checks) with Codex CLI. |
+| Codex | Session files and estimated costs | Account limits from sessions, saved personal and work accounts in the VS Code Codex Accounts Manager, or an optional [online check](#online-quota-checks) with Codex CLI. |
 | GitHub Copilot CLI | Session files and credits or premium requests | Cached monthly quota or Free balances. An [online check](#online-quota-checks) is optional. |
 | Antigravity CLI | Local planner replies, without prices | Weekly and five-hour limits require an [online check](#online-quota-checks). |
 | OpenCode | Database records and reported costs ([SQLite required](#where-the-figures-come-from)) | No built-in quota source. |
@@ -46,13 +46,14 @@ Click **Settings** in Agent Usage or open [Power Tools Settings](powertools-sett
 
 - **Show** controls the sidebar and both views of Agent Usage. Hidden readings still update. If you hide every available limit, **Manage subscriptions** takes you back here. In the full dashboard, usage totals stay visible.
 - **Check online** allows an enabled CLI to contact its provider [here and on connected machines](#online-quota-checks). Hiding a limit leaves this permission unchanged.
-- **Additional sources** lists quota files and readings from Codex CLI and Copilot CLI found by the dashboard or sidebar. If a source is missing, press `r` in Agent Usage. For Pi, send a message first. Some replies contain no limits.
+- **Additional sources** lists quota files and readings from Codex CLI and Copilot CLI found by the dashboard or sidebar, grouped by agent. If a source is missing, press `r` in Agent Usage. For Pi, send a message first. Some replies contain no limits.
+- **Personal and work Codex accounts.** If the VS Code Codex Accounts Manager stores a personal account and a work account, Agent Usage reads each account’s last quota summary from that local index. It never reads the tokens stored beside those summaries. The signed-in Codex account stays on the **Codex** row. The other saved account appears as its own row, so the two stay separate. **Additional sources → Codex** lists those accounts by email. **Hide names** conceals the addresses. You can hide an account from the sidebar without hiding it from the dashboard, and mark the account you mainly use as **Primary**.
 
 #### Same account, one row
 
 A subscription can be read by several apps: Claude Code and other apps can report your Claude limits, and Codex, Codex CLI and other apps your ChatGPT ones. When a reading names its account, Agent Usage merges it into the row that reads the same account, so each subscription shows once whichever app used it. No link is needed.
 
-- **What names an account.** The [Claude statusline helper](#set-up-claude-code) and the Codex reader (from Codex CLI’s sign-in), the [Codex online check](#online-quota-checks) and any [quota file](#add-a-local-quota-source) with an `acct` field. Agent Usage keeps a one-way digest of the account ID, never the ID, an email or a name.
+- **What names an account.** The [Claude statusline helper](#set-up-claude-code) and the Codex reader (from Codex CLI’s sign-in), the [Codex online check](#online-quota-checks) and any [quota file](#add-a-local-quota-source) with an `acct` field. Agent Usage keeps a one-way digest of the account ID. The digest never includes the ID, an email or a name. Additional sources can show the email stored by the VS Code Codex Accounts Manager so a personal account and a work account stay distinguishable.
 - **Where it joins.** The built-in Claude or Codex row of the same account first. A row is also known by the readings you [linked](#link-two-readings) into it. A built-in row with nothing of its own (Codex used only through Codex CLI or another app, with no session files) takes the account when all of that provider’s readings name the same one, so it still shows as **Codex**. Otherwise readings of one account form one row of their own.
 - **What stays apart.** Different accounts, readings that name no account (Pi, an older statusline helper) and hidden sources. A source of a hidden subscription's account stays on its own too. A merged source works exactly like a linked one: the chart, forecast and history are the same.
 - **Your word wins.** A link you made stays as it is. **Keep separate** beside a merged source shows it on its own, and **Merge automatically** undoes that.
@@ -241,7 +242,7 @@ If Codex briefly reports a later reset and then returns to the original window, 
 
 ## The sidebar widget
 
-Each subscription gets a row for its most urgent limit. Click the readings to open the dashboard or the compact list in [Simple mode](#simple-mode). The widget starts at 62 px, grows to 84 px for three rows and reaches 144 px for six. Extra rows scroll. A custom height stays in place.
+Each subscription gets a row for its most urgent limit. A saved personal or work Codex account that is not the signed-in account gets its own row. Click the readings to open the dashboard or the compact list in [Simple mode](#simple-mode). The widget starts at 62 px, grows to 84 px for three rows and reaches 144 px for six. Extra rows scroll. A custom height stays in place.
 
 - **Forecast.** The footer highlights the limit expected to run out first. Exhausted limits keep their 100% bars. If all are exhausted the forecast stays blank. When all readings are fresh with room to spare and no recent surge, it says “both will last” or “all will last”.
 - **Hover.** Point at a row to preview its forecast or reset time. Move away to restore the summary. In the collapsed sidebar, hover a logo or percentage.

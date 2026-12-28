@@ -500,6 +500,21 @@ test("the cache file alone keeps the collected peak of the same week only for th
   assert.equal(mod.reading.pct, 60);
 });
 
+test("sidebar hide keeps a Codex account out of the quick view and leaves the other rows", () => {
+  const now = Date.now(), week = { at: now, pct: 16, resets: now + WEEK_MS };
+  const quota = { v: 1, source: "vscode", provider: "codex", account: "work", label: "Codex · Work", at: now, week };
+  const state = {
+    [dashboard]: { at: now, quotas: [quota], claude: { at: now, pct: 20, resets: now + WEEK_MS } },
+    "agent-usage.sidebarHidden": { [quotaId(quota)]: true },
+  };
+  const { mod, cx } = widget(state);
+  const rows = mod.render(cx);
+  assert.equal(rows.some((r) => r.agent === quotaId(quota)), false);
+  assert.equal(rows.some((r) => r.agent === "claude"), true);
+  state["agent-usage.sidebarHidden"] = {};
+  assert.equal(mod.render(cx).some((r) => r.agent === quotaId(quota)), true);
+});
+
 test("a hidden Agy or online Copilot reading alone says the limits are hidden, not missing", () => {
   const now = Date.now(), week = { at: now, pct: 75, resets: now + WEEK_MS };
   const off = { "agent-usage.claude": false, "agent-usage.codex": false };

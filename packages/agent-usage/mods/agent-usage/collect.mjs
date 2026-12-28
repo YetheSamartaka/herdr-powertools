@@ -61,7 +61,10 @@
 //             copilotOnline: optional CLI snapshot, isolated from the cache and its history
 //   cacheAt   local Copilot cache scan time, including scans that find no entry
 //   quotas    additional readings from local files, by source, provider and optional account, with
-//             `acct` when the file names the account (accountDigest)
+//             `acct` when the file names the account (accountDigest). Codex Accounts Manager in
+//             VS Code keeps each personal or work account's last quota in its accounts index; those
+//             readings are included here too, without the tokens stored beside them. Additional
+//             sources may show the stored email so the two accounts stay distinguishable.
 //   limits.claude.acct, limits.codex.acct, limits.codexOnline.acct: the same digest, when known
 //   codexLogin  --limits only: the host Codex login's digest and from when a session reading is its
 //             ({ acct, since }, codexFrom()), for the widget, which reads the session file itself
@@ -3175,6 +3178,100 @@ function quotaObservation(q, now) {
   if (reading.week || reading.fiveHour) return reading;
 }
 
+// VS Code's Codex Accounts Manager keeps each saved personal or work account's last quota
+// summary in accounts-index.json. Percentages there are remaining; Herdr shows used. Reset
+// times are seconds. Tokens live in other files and are never read.
+function vscodeCodexIndex(home) {
+  if (process.platform === 'win32') {
+    return path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'globalStorage',
+      'wannanbigpig.codex-accounts-manager', 'accounts-index.json');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage',
+      'wannanbigpig.codex-accounts-manager', 'accounts-index.json');
+  }
+  const configHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  return path.join(configHome, 'Code', 'User', 'globalStorage',
+    'wannanbigpig.codex-accounts-manager', 'accounts-index.json');
+}
+const quotaSlug = (s) => {
+  const t = String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+  return /^[a-z0-9][a-z0-9-]{0,23}$/.test(t) ? t : null;
+};
+const epochMs = (t) => {
+  const n = typeof t === 'number' ? t : typeof t === 'string' ? Number(t) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n < 1e12 ? n * 1000 : n);
+};
+const usedPercent = (remaining, raw) => {
+  if (Number.isFinite(raw) && raw >= 0 && raw <= 100) return raw;
+  if (Number.isFinite(remaining) && remaining >= 0 && remaining <= 100) return Math.round((100 - remaining) * 100) / 100;
+  return null;
+};
+function liveWindow(pct, resets, at, now, hours) {
+  if (pct == null || !Number.isSafeInteger(resets) || resets <= now || resets <= at) return null;
+  if (resets > at + (hours * 60 + 5) * 60000) return null;
+  return { pct, resets };
+}
+function readCodexAccounts(home, now, loginAcct = null) {
+  let doc;
+  try {
+    const file = vscodeCodexIndex(home);
+    const st = fs.statSync(file);
+    if (!st.isFile() || st.size > 8_000_000) return [];
+    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { return []; }
+  const prepared = [];
+  for (const a of Array.isArray(doc?.accounts) ? doc.accounts : []) {
+    const q = a?.quotaSummary;
+    if (!q || typeof q !== 'object') continue;
+    const at = Number.isSafeInteger(a.lastQuotaAt) ? a.lastQuotaAt : null;
+    if (!at || at < 1e12 || at > now) continue;
+    const raw = q.rawData?.rate_limit;
+    const week = q.weeklyWindowPresent === false ? null : liveWindow(
+      usedPercent(q.weeklyPercentage, raw?.secondary_window?.used_percent),
+      epochMs(q.weeklyResetTime ?? raw?.secondary_window?.reset_at), at, now, 168);
+    const fiveHour = q.hourlyWindowPresent === false ? null : liveWindow(
+      usedPercent(q.hourlyPercentage, raw?.primary_window?.used_percent),
+      epochMs(q.hourlyResetTime ?? raw?.primary_window?.reset_at), at, now, 5);
+    if (!week && !fiveHour) continue;
+    const name = typeof a.accountName === 'string' && a.accountName.trim() ? a.accountName.trim()
+      : typeof a.email === 'string' && a.email.includes('@') ? a.email.split('@')[0] : 'account';
+    const local = typeof a.email === 'string' && a.email.includes('@') ? a.email.split('@')[0] : '';
+    prepared.push({ a, at, week, fiveHour, name, local,
+      accountId: typeof a.accountId === 'string' && a.accountId ? a.accountId : null });
+  }
+  // The signed-in account joins the built-in Codex row, so only the others need distinct names.
+  const counts = new Map();
+  for (const p of prepared) {
+    const acct = p.accountId ? accountDigest('codex', p.accountId) : null;
+    if (loginAcct && acct === loginAcct) continue;
+    counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
+  }
+  const used = new Set();
+  const out = [];
+  for (const p of prepared) {
+    const acct = p.accountId ? accountDigest('codex', p.accountId) : null;
+    const shown = !(loginAcct && acct === loginAcct) && counts.get(p.name) > 1 && p.local ? p.local : p.name;
+    let account = quotaSlug(p.local) || quotaSlug(p.a.id) || quotaSlug(shown) || 'account';
+    let unique = account, n = 2;
+    while (used.has(unique)) {
+      const suffix = `-${n++}`;
+      unique = account.slice(0, 24 - suffix.length) + suffix;
+    }
+    used.add(unique);
+    const reading = { v: 1, source: 'vscode', provider: 'codex', account: unique, at: p.at,
+      label: `Codex · ${shown}`, ...(p.week && { week: p.week }), ...(p.fiveHour && { fiveHour: p.fiveHour }) };
+    if (acct) reading.acct = acct;
+    // Additional sources identify the stored personal or work account by its email.
+    if (typeof p.a.email === 'string' && p.a.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.a.email)) {
+      reading.email = p.a.email;
+    }
+    out.push(reading);
+  }
+  return out;
+}
+
 function readQuotas(dir, now) {
   const files = [];
   let handle;
@@ -3903,7 +4000,7 @@ async function main(argv) {
     if (!quotaDir) return {};
     if (!imports) {
       const quotasAt = opt.now ?? Date.now();
-      const quotas = readQuotas(quotaDir, quotasAt);
+      const quotas = [...readQuotas(quotaDir, quotasAt), ...(on('codex') ? readCodexAccounts(home, quotasAt, codexLogin(home)?.acct ?? null) : [])];
       imports = { quotasAt, ...(quotas.length && { quotas }) };
     }
     return imports;

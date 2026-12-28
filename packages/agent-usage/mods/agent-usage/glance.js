@@ -26,7 +26,7 @@ import { layoutOptions, readTextFile, exec, home, theme, settings, layout, run, 
 import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, limitRows, widgetForecast, levelColor, dur } from "./limits.js";
 import { agentIcon } from "./usage-icon.js";
 import { QUOTA_AGENTS, quotaAgentsOn } from "./usage-agents.js";
-import { quotaPrefs, beginCheck, beginCodexCheck, POLL_SOURCES, settingsSources, mergeAgy, codexFiveHour } from "./subscriptions.js";
+import { quotaPrefs, beginCheck, beginCodexCheck, POLL_SOURCES, settingsSources, mergeAgy, codexFiveHour, SIDEBAR_HIDDEN, codexAccountRow } from "./subscriptions.js";
 import { WEEK_MS } from "./pace.js";
 import { runLocal } from "./local-run.js";
 import { sh } from "./sh.js";
@@ -325,13 +325,34 @@ export default class Glance {
 
   rows(now, prefs, makeRows = widgetRows, enabled = this.enabled) {
     const on = (id) => enabled.includes(id);
-    return makeRows(on("claude") ? this.reading : null, on("codex") ? this.codex : null, now, on("copilot") ? this.copilot : null,
+    const rows = makeRows(on("claude") ? this.reading : null, on("codex") ? this.codex : null, now, on("copilot") ? this.copilot : null,
       on("agy") && prefs.online ? this.agy : null, this.quotas, prefs, on("copilot") ? this.online : []);
+    if (this.role !== "side" || makeRows !== widgetRows) return rows;
+    const hidden = prefs.sidebarHidden ?? {};
+    return rows.filter((r) => hidden[r.agent] !== true);
+  }
+
+  hideFromSidebar(id) {
+    setShared(SIDEBAR_HIDDEN, { ...(shared(SIDEBAR_HIDDEN) ?? {}), [id]: true });
+  }
+
+  hideButton(t, id) {
+    return div().id(`usage-hide-${id}`).size(13).flex_none().flex().items_center().justify_center().rounded(3)
+      .text_size(12).text_color(t.muted).cursor_pointer()
+      .hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .tooltip("Hide from sidebar")
+      .tab_index(0).role("button").accessibility_label("Hide from sidebar")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.hideFromSidebar(id);
+      })
+      .child("×");
   }
 
   updateShown(now) {
     const shown = this.rows(now, this.prefs);
-    this.allHidden = !shown.length && Object.keys(this.prefs.hidden).length > 0 && this.rows(now, { ...this.prefs, showHidden: true }).length > 0;
+    this.allHidden = !shown.length && (Object.keys(this.prefs.hidden).length > 0 || Object.keys(this.prefs.sidebarHidden ?? {}).length > 0)
+      && this.rows(now, { ...this.prefs, showHidden: true, sidebarHidden: {} }).length > 0;
     const sig = JSON.stringify([shown, this.allHidden]);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -587,6 +608,7 @@ export default class Glance {
       row.child(h_flex().gap(5).items_center()
         .child(agentIcon(x.agent, 12))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.month ? `${x.label} month` : x.label))
+        .when(codexAccountRow(x.agent), (d) => d.child(this.hideButton(t, x.agent)))
         .when(!x.reset, (d) => d.child(div().font_family(mono).text_size(13).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`))));
       if (!x.reset) row.child(this.track(t, x, 4, 8));
       el.child(row);
@@ -603,8 +625,9 @@ export default class Glance {
           .child(agentIcon(x.agent, 12))
           .child(div().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
           .when(Boolean(x.reset), (d) => d.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(x.words)))
-          .when(!x.reset, (d) => d.child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8)))
-            .child(div().w(32).flex_none().text_right().font_family(mono).text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
+          .when(!x.reset, (d) => d.child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8))))
+          .when(codexAccountRow(x.agent), (d) => d.child(this.hideButton(t, x.agent)))
+          .when(!x.reset, (d) => d.child(div().w(32).flex_none().text_right().font_family(mono).text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
         list.child(row);
       }
       if (list !== el) el.child(list);

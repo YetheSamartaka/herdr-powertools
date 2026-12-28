@@ -1,7 +1,7 @@
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, home, shared, setShared, window as app } from "herdr";
-import { QUOTA_AGENTS, ONLINE_QUOTAS, agentOn } from "./usage-agents.js";
-import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, cliId, isCli, isCodexCli, pollReadings, pollNative } from "./subscriptions.js";
+import { QUOTA_AGENTS, ONLINE_QUOTAS, agentOn, agentOf } from "./usage-agents.js";
+import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, cliId, isCli, isCodexCli, pollReadings, pollNative, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import { button, caption, pathRow, row, section, toggle } from "./settings-ui.js";
 
@@ -128,6 +128,12 @@ export function subscriptionSettings(view, t, cx) {
   const cacheTarget = copilotTarget(cache);
   const readings = pollReadings(value("claude"), value("codex"), now, cache, value("agy"), limits.quotas ?? [], { ...prefs, showHidden: true }, cliRows);
   const sources = new Map([...quotas.map(q => [quotaId(q), q]), ...cliRows.map(q => [cliId(q), q])]);
+  const sourceName = id => {
+    const q = sources.get(id);
+    if (!prefs.masked && typeof q?.email === "string" && q.email.includes("@")) return q.email;
+    return name(id);
+  };
+  const sourceProvider = (id, q) => q?.provider ?? (isCli(id) ? "copilot" : isCodexCli(id) || id.startsWith("q:codex:") || id.startsWith("cli:codex:") ? "codex" : id.startsWith("q:") ? id.split(":")[1] : "other");
   const targets = id => isCli(id) ? (cacheTarget ? ["copilot"] : []) : linkTargets(sources.get(id), quotas, prefs.links);
   // The groups both views draw: links, then the same account (subscriptions.js).
   const native = pollNative(value("claude"), value("codex"), now);
@@ -162,13 +168,22 @@ export function subscriptionSettings(view, t, cx) {
   };
   if (view.linking) {
     const id = view.linking.id;
-    return linkPage(view, t, sources.get(id), sources.has(id) && !incoming.has(id) ? targets(id) : [], cache, prefs, name);
+    return linkPage(view, t, sources.get(id), sources.has(id) && !incoming.has(id) ? targets(id) : [], cache, prefs, sourceName);
   }
   const content = v_flex().w_full().gap(22);
   const simple = view.helpers?.simple !== false && simpleMode(shared);
   const views = simple ? "limits dialog and sidebar" : "dashboard and sidebar";
   const visibility = id => labeledSwitch(t, "visible-" + id, "Show", "Show " + name(id) + " on the " + views,
     prefs.hidden[id] !== true, () => change(HIDDEN_QUOTAS, id, !prefs.hidden[id]));
+  const sidebarVisibility = id => !codexAccountRow(id) ? null : labeledSwitch(t, "sidebar-" + id, "Sidebar",
+    "Show " + name(id) + " in the usage sidebar", prefs.sidebarHidden?.[id] !== true, () => {
+      const next = { ...(shared(SIDEBAR_HIDDEN) ?? {}) };
+      if (next[id] === true) delete next[id];
+      else next[id] = true;
+      setShared(SIDEBAR_HIDDEN, next);
+    });
+  const primaryChoice = id => !codexAccountRow(id) ? null : button(t, "primary-" + id,
+    prefs.codexPrimary === id ? "Primary" : "Set primary", () => setShared(CODEX_PRIMARY, id), null, prefs.codexPrimary === id);
   const setupLink = (id, label) => button(t, "setup-" + id, label, cx => {
     view.setup = id;
     view.handle?.focus();
@@ -202,52 +217,83 @@ export function subscriptionSettings(view, t, cx) {
     if (expired) detail += "\nWaiting for a new reading after reset.";
     if (incoming.has(a.id)) detail += "\n" + combined(a.id);
     actions.push(visibility(a.id));
+    if (a.id === "codex") {
+      const sidebar = sidebarVisibility("codex");
+      const primary = primaryChoice("codex");
+      if (sidebar) actions.push(sidebar);
+      if (primary) actions.push(primary);
+    }
     subs.child(row(t, online?.name ?? a.name, detail, controls(actions), a.id));
   }
   const accounts = section(t, "Additional sources",
     (simple ? "To refresh local limits, open Agent Usage and press R." : "To refresh, press R in Agent Usage.") +
-      " Sources that name their account merge with the same account by themselves. Link others only for the same account.");
+      " Sources that name their account merge with the same account by themselves. Link others only for the same account." +
+      " Codex accounts saved in VS Code for personal and work use are listed by email. Hide names conceals those addresses.");
   if (!sources.size) accounts.child(caption(t, "No additional readings yet. For Pi, send a message after setup. Some replies contain no limits."));
-  for (const [id, q] of sources) {
-    const saved = prefs.links[id];
-    const self = saved === id;
-    const dest = destination(id);
-    const auto = merged(id);
-    const pending = whenShown(id);
-    const actions = [];
-    if (saved && !self) actions.push(button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)));
-    // A self-link is the owner's "keep separate": it only turns the automatic merge off.
-    if (auto) actions.push(button(t, "separate-" + id, "Keep separate", () => change(QUOTA_LINKS, id, id)));
-    if (self) actions.push(button(t, "merge-" + id, "Merge automatically", () => change(QUOTA_LINKS, id, null)));
-    if (!dest && !auto && !incoming.has(id) && targets(id).length) {
-      actions.push(button(t, "link-" + id, saved && !self ? "Review link…" : "Link…", cx => {
-        view.linking = { id, cacheTarget: isCli(id) ? cacheTarget : null };
-        view.handle?.focus();
-        cx.notify();
-      }));
-    }
-    if (!dest && !auto) actions.push(visibility(id));
-    const reset = Math.max(q.week?.resets ?? 0, q.fiveHour?.resets ?? 0, q.resets ?? 0,
-      q.free?.chat?.resets ?? 0, q.free?.completions?.resets ?? 0);
-    const state = q.unlimited ? "Unlimited" : reset <= now ? "Awaiting reading"
-      : (now - q.at >= 21_600_000 ? "Stale · " : "Read ") + age(q.at, now);
-    const association = dest ? `Linked to ${name(dest)} · ${prefs.hidden[dest] ? "hidden" : "shown"} there`
-      : auto ? `Merged automatically with ${name(auto)} (same account) · ${prefs.hidden[auto] ? "hidden" : "shown"} there`
-      : incoming.has(id) ? combined(id)
-      : self ? "Kept separate"
-      : pending ? `Same account as ${name(pending)} · merges when shown`
-      : isCodexCli(id) && !q.key ? "Separate · CLI returned no account ID"
-      : isCli(id) && !cacheTarget ? "Separate · no identifiable cache"
-      : saved ? (isCli(id) ? "Cache changed. Confirm the account again." : "Linked source unavailable")
-      : "Unlinked";
-    accounts.child(row(t, name(id), `${association} · ${state}`, controls(actions), id));
-  }
+  const grouped = new Map();
+  const addGrouped = (provider, item) => {
+    if (!grouped.has(provider)) grouped.set(provider, []);
+    grouped.get(provider).push(item);
+  };
+  for (const [id, q] of sources) addGrouped(sourceProvider(id, q), { id, q });
   for (const [id, target] of Object.entries(prefs.links)) {
     if (sources.has(id) || !(id.startsWith("q:") || isCli(id) || isCodexCli(id))) continue;
-    const detail = target === id ? "Unavailable · kept separate"
-      : isCodexCli(id) ? "Previous Codex login or unavailable CLI · saved link to " + name(target)
-      : isCli(id) ? "CLI unavailable · saved Copilot link" : `Unavailable · linked to ${name(target)}`;
-    accounts.child(row(t, name(id), detail, button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)), id));
+    addGrouped(sourceProvider(id), { id, target, missing: true });
+  }
+  const providerOrder = ["codex", ...QUOTA_AGENTS.map(a => a.id).filter(id => id !== "codex")];
+  const providers = [...providerOrder.filter(id => grouped.has(id)), ...[...grouped.keys()].filter(id => !providerOrder.includes(id))];
+  for (const provider of providers) {
+    accounts.child(caption(t, agentOf(provider)?.name ?? provider, t.foreground).font_semibold());
+    for (const item of grouped.get(provider)) {
+      const { id } = item;
+      if (item.missing) {
+        const target = item.target;
+        const detail = target === id ? "Unavailable · kept separate"
+          : isCodexCli(id) ? "Previous Codex login or unavailable CLI · saved link to " + name(target)
+          : isCli(id) ? "CLI unavailable · saved Copilot link" : `Unavailable · linked to ${name(target)}`;
+        accounts.child(row(t, sourceName(id), detail, button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)), id));
+        continue;
+      }
+      const q = item.q;
+      const saved = prefs.links[id];
+      const self = saved === id;
+      const dest = destination(id);
+      const auto = merged(id);
+      const pending = whenShown(id);
+      const actions = [];
+      if (saved && !self) actions.push(button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)));
+      // A self-link is the owner's "keep separate": it only turns the automatic merge off.
+      if (auto) actions.push(button(t, "separate-" + id, "Keep separate", () => change(QUOTA_LINKS, id, id)));
+      if (self) actions.push(button(t, "merge-" + id, "Merge automatically", () => change(QUOTA_LINKS, id, null)));
+      if (!dest && !auto && !incoming.has(id) && targets(id).length) {
+        actions.push(button(t, "link-" + id, saved && !self ? "Review link…" : "Link…", cx => {
+          view.linking = { id, cacheTarget: isCli(id) ? cacheTarget : null };
+          view.handle?.focus();
+          cx.notify();
+        }));
+      }
+      if (!dest && !auto) actions.push(visibility(id));
+      if (!dest && !auto && q.provider === "codex") {
+        const sidebar = sidebarVisibility(id);
+        const primary = primaryChoice(id);
+        if (sidebar) actions.push(sidebar);
+        if (primary) actions.push(primary);
+      }
+      const reset = Math.max(q.week?.resets ?? 0, q.fiveHour?.resets ?? 0, q.resets ?? 0,
+        q.free?.chat?.resets ?? 0, q.free?.completions?.resets ?? 0);
+      const state = q.unlimited ? "Unlimited" : reset <= now ? "Awaiting reading"
+        : (now - q.at >= 21_600_000 ? "Stale · " : "Read ") + age(q.at, now);
+      const association = dest ? `Linked to ${name(dest)} · ${prefs.hidden[dest] ? "hidden" : "shown"} there`
+        : auto ? `Merged automatically with ${name(auto)} (same account) · ${prefs.hidden[auto] ? "hidden" : "shown"} there`
+        : incoming.has(id) ? combined(id)
+        : self ? "Kept separate"
+        : pending ? `Same account as ${name(pending)} · merges when shown`
+        : isCodexCli(id) && !q.key ? "Separate · CLI returned no account ID"
+        : isCli(id) && !cacheTarget ? "Separate · no identifiable cache"
+        : saved ? (isCli(id) ? "Cache changed. Confirm the account again." : "Linked source unavailable")
+        : "Unlinked";
+      accounts.child(row(t, sourceName(id), `${association} · ${state}`, controls(actions), id));
+    }
   }
   return content.child(subs).child(accounts).child(localSetup(view, t));
 }

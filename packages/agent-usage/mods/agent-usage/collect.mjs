@@ -321,7 +321,7 @@ function matchLines(data, needles, onLine) {
 }
 
 // The plain Node prefilter: reads a file in large pieces and decodes only the lines that match.
-function scanFile(file, needles, onLine) {
+function scanFile(file, needles, onLine, requireNewline = false) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return; }
   const CH = 1 << 20;
@@ -342,7 +342,7 @@ function scanFile(file, needles, onLine) {
       emit(data);
       if (last + 1 < n) pending.push(Buffer.from(chunk.subarray(last + 1)));
     }
-    if (pending.length) emit(Buffer.concat(pending));
+    if (pending.length && !requireNewline) emit(Buffer.concat(pending));
   } finally {
     fs.closeSync(fd);
   }
@@ -353,9 +353,9 @@ function hasRg() {
 }
 
 // ripgrep prefilter: onLine(file, line) for every matching line under roots.
-function rgScan(roots, needles, onLine) {
+function rgScan(roots, needles, onLine, glob = '*.jsonl') {
   return new Promise((resolve, reject) => {
-    const args = ['--no-config', '-uu', '-a', '-F', '-H', '--null', '-N', '--no-heading', '--color', 'never', '-g', '*.jsonl'];
+    const args = ['--no-config', '-uu', '-a', '-F', '-H', '--null', '-N', '--no-heading', '--color', 'never', '-g', glob];
     for (const n of needles) args.push('-e', n);
     args.push('--', ...roots);
     const rg = spawn('rg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -870,12 +870,24 @@ function spawnQuota(cmd, args, stdin = 'ignore', launch = {}) {
     { ...options, env: { ...(options.env ?? process.env), HERDR_QUOTA_EXE: exe, HERDR_QUOTA_ARGS: line } });
 }
 
-function watchQuota(child, timeout, closed) {
+function watchQuota(child, timeout, closed, grace = 0) {
   let stopping = false;
-  const timer = setTimeout(stop, timeout);
+  // Give a CLI renewing a sign-in time to save its answer. Windows stops
+  // the entire job on exit, so let it run until the final deadline there.
+  const timer = setTimeout(() => {
+    if (stopping) return;
+    if (!grace || process.platform === 'win32' || !(child.pid > 1)) return stop();
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { return stop(); }
+    stopping = true;
+    force = setTimeout(kill, grace);
+  }, timeout + (process.platform === 'win32' ? grace : 0));
+  let force;
   function stop() {
     if (stopping) return;
     stopping = true;
+    kill();
+  }
+  function kill() {
     const pid = child.pid;
     if (pid > 1) {
       if (process.platform !== 'win32') {
@@ -892,6 +904,7 @@ function watchQuota(child, timeout, closed) {
   child.stdout.once('error', stop);
   child.once('close', code => {
     clearTimeout(timer);
+    clearTimeout(force);
     closed(!stopping && code === 0);
   });
   return stop;
@@ -932,7 +945,7 @@ function refreshClaudeQuota(home, customHome, fixedTime) {
     try { child = spawnQuota(cmd, args, 'pipe', { env }); } catch { return resolve(null); }
     if (!child) return resolve(null);
     let reply;
-    const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply ?? null : null));
+    const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply ?? null : null), 3000);
     const bytes = Buffer.alloc(256 * 1024);
     let offset = 0, size = 0;
     child.stdout.on('data', chunk => {
@@ -995,7 +1008,9 @@ function requestQuota(cmd, fixedTime, provider, mistralKey) {
     if (!child) return resolve(null);
     let reply;
     // A Vibe budget stands however the process ends: without it, the browser login's would replace it.
-    const stop = watchQuota(child, 15_000, ok => resolve(ok || vibe ? reply : null));
+    // Vibe's browser sign-in can spend 20 seconds renewing its token.
+    const browser = vibe && !mistralKey;
+    const stop = watchQuota(child, browser ? 22_000 : 15_000, ok => resolve(ok || vibe ? reply : null), browser ? 3000 : 0);
     const send = (method, params, id) => child.stdin.write(JSON.stringify({ ...(vibe && { jsonrpc: '2.0' }), method, params, id }) + '\n');
     const bytes = Buffer.alloc(256 * 1024);
     let offset = 0, size = 0, expected = 1;
@@ -1658,6 +1673,11 @@ function keepAgy(file, transcripts, meta) {
 }
 
 // ---------------------------------------------------------------- Mistral Vibe
+
+// Vibe ADR 0022. A plain log uses the same records as a journal. Only
+// the newline commits a record, so read these files without ripgrep.
+const vibeLog = file => path.basename(path.dirname(file)) === 'logs' &&
+  /^\d{16}-[0-9a-f]{32}\.jsonl$/.test(path.basename(file));
 
 // Under the state lock, after the journal scan. Keep the summary's total, never the
 // part of it still without a reply: that part shrinks when a reply is recovered.
@@ -2350,13 +2370,15 @@ class Collector {
   }
 
   vibeLine(file, record) {
+    const folder = path.dirname(file);
+    if (path.basename(folder) !== 'journal' && !vibeLog(file)) return;
+    const dir = path.dirname(folder);
     // A result also appears as an action_result and in a cumulative snapshot.
     // Only the accepted core input has both the per-request usage and its time.
     const input = record.payload?.input;
     if (record.type === 'projection_delta') {
       const model = record.payload?.session_api?.agent_config?.completion?.model;
       if (typeof model !== 'string' || !Number.isSafeInteger(record.sequence)) return;
-      const dir = path.dirname(path.dirname(file));
       if (!this.mistralModels.has(dir)) this.mistralModels.set(dir, []);
       this.mistralModels.get(dir).push([record.sequence, model]);
       return;
@@ -2367,9 +2389,6 @@ class Collector {
     if (!Number.isSafeInteger(record.sequence) || !Number.isSafeInteger(ts) || ts <= 0 ||
         ![usage?.input_tokens, usage?.output_tokens, cached].every(n => Number.isSafeInteger(n) && n >= 0) ||
         cached > usage.input_tokens) return;
-    const journal = path.dirname(file);
-    if (path.basename(journal) !== 'journal') return;
-    const dir = path.dirname(journal);
     if (!this.mistral.has(dir)) this.mistral.set(dir, new Map());
     this.mistral.get(dir).set(record.sequence, { ts, in: usage.input_tokens - cached,
       out: usage.output_tokens, cr: cached, cw: 0 });
@@ -4830,17 +4849,20 @@ async function main(argv) {
       return rgScan(roots, needles, (file, line) => {
         if (file !== lastFile) { lastFile = file; lastSrc = owner(file); }
         if (lastSrc) col.line(lastSrc, file, line);
-      });
+      }, agent === 'mistral' ? '**/journal/*.jsonl' : '*.jsonl');
     };
     await Promise.all(Object.entries(NEEDLES).map(([agent, needles]) => run(agent, needles)));
-  } else {
-    await containers; // the scan below blocks: docker's timeouts would fire late, and wrongly
-    for (const s of sources) {
-      const needles = NEEDLES[s.agent].map((n) => Buffer.from(n));
-      for (const f of s.files) scanFile(f, needles, (line) => col.line(s, f, line));
+  }
+  // Finish Docker before the synchronous reads so its timers run on time.
+  const dk = await containers;
+  for (const s of sources) {
+    if (useRg && s.agent !== 'mistral') continue;
+    const needles = NEEDLES[s.agent].map(n => Buffer.from(n));
+    for (const file of s.files) {
+      const log = s.agent === 'mistral' && vibeLog(file);
+      if (!useRg || log) scanFile(file, needles, line => col.line(s, file, line), log);
     }
   }
-  const dk = await containers;
   for (const s of dk?.sources ?? []) {
     if (!on(s.agent)) continue;
     s.id = sources.length;

@@ -115,24 +115,49 @@ function wait(seconds) {
 
 const quoted = path => "'" + path.replace(/'/g, "'\\''") + "'";
 
+// Music's scripting dictionary names each property with a four-byte code.
+// Send the events to one process. A bundle ID could reopen Music after a quit.
+function artwork(pid, id) {
+  const D = $.NSAppleEventDescriptor;
+  const code = name => [...name].reduce((n, c) => n * 256 + c.charCodeAt(0), 0);
+  const target = D.descriptorWithProcessIdentifier(pid);
+  function object(parent, kind, form, key) {
+    const record = D.recordDescriptor;
+    record.setDescriptorForKeyword(parent, code("from"));
+    record.setDescriptorForKeyword(D.descriptorWithTypeCode(code(kind)), code("want"));
+    record.setDescriptorForKeyword(D.descriptorWithEnumCode(code(form)), code("form"));
+    record.setDescriptorForKeyword(key, code("seld"));
+    return record.coerceToDescriptorType(code("obj "));
+  }
+  function read(parent, property) {
+    const ref = object(parent, "prop", "prop", D.descriptorWithTypeCode(code(property)));
+    const event = D.appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(
+      code("core"), code("getd"), target, -1, 0);
+    event.setParamDescriptorForKeyword(ref, code("----"));
+    const reply = event.sendEventWithOptionsTimeoutError($.NSAppleEventSendWaitForReply, 5, null);
+    const result = reply && !reply.isNil() && reply.paramDescriptorForKeyword(code("----"));
+    if (!result || result.isNil()) throw new Error("Artwork unavailable.");
+    return result;
+  }
+  // Resolve the track once so a skip cannot put the next cover in this file.
+  const track = read(D.nullDescriptor, "pTrk");
+  if (ObjC.unwrap(read(track, "pPIS").stringValue) !== id) throw new Error("The track changed.");
+  const first = object(track, "cArt", "indx", D.descriptorWithInt32(1));
+  return read(first, "pRaw").data;
+}
+
 // Music has the picture itself and no link to it. Keep eight covers, made small.
 function cover(art, file) {
   const id = String(art).split(":")[2];
   if (!ID.test(id)) throw new Error("Unknown artwork.");
-  if (!process()) throw new Error("Artwork unavailable.");
+  const target = process();
+  if (!target) throw new Error("Artwork unavailable.");
+  const data = artwork(Number(target.processIdentifier), id);
   const fm = $.NSFileManager.defaultManager;
   const dir = $(file).stringByDeletingLastPathComponent;
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);
-  // JavaScript for Automation can't read raw data. AppleScript can, and checks the song it reads.
-  // `get` gives that song itself: `current track` is another one as soon as Music goes on.
-  // `song` is a word of Music's own, so the name is another one.
-  const script = $.NSAppleScript.alloc.initWithSource('tell application id "' + BUNDLE + '"\n' +
-    "set theTrack to get current track\n" +
-    'if persistent ID of theTrack is not "' + id + '" then error "The track changed."\n' +
-    "return raw data of artwork 1 of theTrack\nend tell");
-  const answer = script.executeAndReturnError(null);
   const raw = file + ".raw", small = file + ".part";
-  if (!answer || answer.isNil() || !Number(answer.data.length) || !answer.data.writeToFileAtomically(raw, true))
+  if (!Number(data.length) || !data.writeToFileAtomically(raw, true))
     throw new Error("Artwork unavailable.");
   const shell = Application.currentApplication();
   shell.includeStandardAdditions = true;

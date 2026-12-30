@@ -1945,6 +1945,10 @@ export default class FileEditor extends View {
   sourceRows(t, f, id, height, bounds) {
     const source = f.source, { text, starts, rows, tab, gutter } = source;
     const palette = codeColors(t);
+    // Divide the work across the viewport. The list can request rows in any order.
+    const visible = Math.min(rows.length, Math.ceil(f.height / height) + 1);
+    const maxLength = Math.min(4096, Math.floor(16384 / Math.min(visible, starts.length)));
+    const maxTokens = Math.floor(1024 / visible);
     const span = value => {
       const runs = edit.findRuns(value, tab);
       const part = r => div().flex_none().whitespace_nowrap().w(r.width * f.cell)
@@ -1956,7 +1960,7 @@ export default class FileEditor extends View {
       const el = h_flex().id(`${id}-${i}`).h(height).items_center().overflow_hidden()
         .child(div().w(gutter).pr(source.numberGap).flex_none().whitespace_nowrap().text_right()
           .text_color(hit ? t.accent : t.muted).child(rows[i] === starts[line] ? String(line + 1) : ""));
-      const pieces = source.styles?.(range);
+      const pieces = source.styles?.(range, maxLength, maxTokens);
       if (pieces) return el.children(pieces.map(p => span(p.text).text_color(palette[p.tone] ?? t.foreground)
         .when(p.tone === "strong" || p.tone === "heading", part => part.font_bold())
         .when(p.tone === "emphasis", part => part.italic())
@@ -2012,7 +2016,8 @@ export default class FileEditor extends View {
       this.finishAlignment(d.side);
       this.alignFind(d, height, cx);
     };
-    return body.bg(t.background).text_color(t.foreground)
+    // A translucent fill would show the editor's text through the Find rows.
+    return body.bg(t.background?.slice(0, 7)).text_color(t.foreground)
       .on_scroll_wheel(realign)
       // A scrollbar drag moves the list without a wheel event.
       .on_window_mouse_up("left", (e, cx) => {

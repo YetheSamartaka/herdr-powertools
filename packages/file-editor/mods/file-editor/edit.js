@@ -612,10 +612,10 @@ export function findStyles(name, text, starts) {
   const fences = /\.(md|markdown|mdx)$/i.test(name) ? markdownFences(text) : null;
   if (!grammar && !fences) return null;
   const cache = new Map();
-  return ({ line, start, end, a, b, hit, newline }) => {
+  return ({ line, start, end, a, b, hit, newline }, maxLength = 4096, maxTokens = Infinity) => {
     const from = starts[line], until = (starts[line + 1] ?? text.length + 1) - 1;
     // Bound work in the virtual list callback, including on minified files.
-    if (newline || until - from > 4096) return null;
+    if (newline || until - from > maxLength) return null;
     if (!cache.has(line)) {
       if (cache.size >= 256) cache.clear();
       const value = text.slice(from, until);
@@ -625,6 +625,7 @@ export function findStyles(name, text, starts) {
     for (const token of cache.get(line)) {
       if (from + token.start >= end) break;
       if (from + token.end <= start) continue;
+      if (colors.length >= maxTokens) return null;
       colors.push({ start: Math.max(start, from + token.start) - start,
         end: Math.min(end, from + token.end) - start, tone: token.tone });
     }

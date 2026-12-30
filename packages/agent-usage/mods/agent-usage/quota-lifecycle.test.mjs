@@ -82,6 +82,37 @@ async function checkWrappers(t, earlyExit) {
 test('quota timeouts stop Agy, Codex and Copilot behind live wrappers', t => checkWrappers(t, false));
 test('quota timeouts stop Agy, Codex and Copilot after the launcher exits', t => checkWrappers(t, true));
 
+test('Claude and Vibe get time to finish on timeout, and a stuck check still ends', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-stop-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const cli = path.join(home, 'slow.mjs');
+  fs.writeFileSync(cli, `
+    import { writeFileSync } from 'node:fs';
+    const name = process.argv[2];
+    const start = Date.now();
+    process.on('SIGTERM', () => {
+      writeFileSync(name, JSON.stringify({ pid: process.pid, waited: Date.now() - start }));
+      if (name.endsWith('claude')) setTimeout(() => {
+        writeFileSync(name + '-saved', 'yes');
+        process.exit(0);
+      }, 100);
+    });
+    setTimeout(() => {}, 40000);
+  `);
+  const command = name => JSON.stringify([process.execPath, cli, path.join(home, name)]);
+  const env = { ...process.env, MISTRAL_API_KEY: '', HERDR_USAGE_CLAUDE: command('claude'),
+    HERDR_USAGE_VIBE_APP_SERVER: command('vibe') };
+  execFileSync(process.execPath, [collector, '--home', home, '--no-state', '--limits',
+    '--claude-quota-network', '--mistral-quota-network'], { env, timeout: 35000 });
+  assert.equal(fs.readFileSync(path.join(home, 'claude-saved'), 'utf8'), 'yes');
+  const vibe = JSON.parse(fs.readFileSync(path.join(home, 'vibe'), 'utf8'));
+  assert.ok(vibe.waited >= 20000);
+  for (let i = 0; i < 40 && alive(vibe.pid); i++) await sleep(50);
+  assert.equal(alive(vibe.pid), false);
+});
+
 test('Windows: background collector children do not allocate a console window', {
   skip: process.platform !== 'win32',
 }, t => {

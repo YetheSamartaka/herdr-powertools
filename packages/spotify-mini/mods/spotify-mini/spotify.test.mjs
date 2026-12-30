@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
+import { execFileSync } from "node:child_process";
 import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 import { readFileSync } from "node:fs";
 import { pinPlaylist, playlistId, readPins } from "./pins.js";
@@ -716,6 +717,18 @@ test("Spotify is the player until Apple Music is chosen", () => {
   assert.equal(chosenPlayer({ music_player: "apple_music" }).helper, "music.jxa");
 });
 
+test("Mini Music follows the layout's player only until preferences are saved", () => {
+  let saved = null;
+  const { chosen, enabled } = functionsFrom(new URL("./main.js", import.meta.url), {
+    View: class {}, chosenPlayer, shared: () => saved, layoutOptions: () => ({ music_player: "apple_music", spotify_mini: false }),
+  }, ["chosen", "enabled"]);
+  assert.equal(chosen(), PLAYERS.apple_music);
+  assert.equal(enabled(), false);
+  saved = {};
+  assert.equal(chosen(), PLAYERS.spotify);
+  assert.equal(enabled(), true);
+});
+
 test("a Music cover is kept under the song's hash and its ID, and no other path comes out of its name", () => {
   assert.equal(coverAsset("music:0123456789abcdef:D64C2B93FCA88552"), "data/spotify-mini/art/music-0123456789abcdef-D64C2B93FCA88552.jpg");
   // Two recordings can have one title, artist and album, and covers of their own.
@@ -1216,6 +1229,42 @@ test("the player is over the status block, whatever follows the block in its row
 });
 
 const musicHelper = readFileSync(new URL("./music.jxa", import.meta.url), "utf8");
+
+test("artwork asks one process for the track, checks its ID and reads the first cover", {
+  skip: process.platform !== "darwin",
+}, () => {
+  // Answer real Apple events inside osascript. No music app or library is needed.
+  const script = musicHelper.replace("function run(args)", "function helper(args)") + `
+    const D = $.NSAppleEventDescriptor, requests = [];
+    ObjC.registerSubclass({
+      name: "TestMusicResponder",
+      methods: { "receive:reply:": { types: ["void", ["id", "id"]], implementation(event, reply) {
+        const direct = 0x2d2d2d2d; // '----'
+        requests.push(ObjC.unwrap(event.paramDescriptorForKeyword(direct).description));
+        const result = ["track", "expected", "cover"][requests.length - 1];
+        reply.setParamDescriptorForKeyword(D.descriptorWithString(result), direct);
+      } } },
+    });
+    function run() {
+      const manager = $.NSAppleEventManager.sharedAppleEventManager, pid = Number($.NSProcessInfo.processInfo.processIdentifier);
+      manager.setEventHandlerAndSelectorForEventClassAndEventID($.TestMusicResponder.alloc.init,
+        "receive:reply:", 0x636f7265, 0x67657464); // 'core', 'getd'
+      let changed = false;
+      try { artwork(pid, "other"); } catch (e) { changed = e.message === "The track changed."; }
+      const before = requests.splice(0);
+      const data = artwork(pid, "expected");
+      return JSON.stringify({ changed, before, requests, bytes: Number(data.length) });
+    }
+  `;
+  const r = JSON.parse(execFileSync("/usr/bin/osascript", ["-l", "JavaScript", "-"], { input: script, timeout: 15000 }));
+  assert.ok(r.changed);
+  assert.equal(r.before.length, 2);
+  assert.match(r.requests[0], /pTrk/);
+  assert.match(r.requests[1], /pPIS/);
+  assert.match(r.requests[2], /cArt/);
+  assert.match(r.requests[2], /pRaw/);
+  assert.ok(r.bytes > 0);
+});
 function musicApp({ closed = false, gone = false, radio = false, stuck = false, skips = false, moves = 0 } = {}) {
   const fail = errorNumber => { throw Object.assign(new Error("Can't get object."), { errorNumber }); };
   const byBundle = [];

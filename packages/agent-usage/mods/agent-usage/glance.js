@@ -37,7 +37,7 @@ const usageOn = () => (shared("powertools.features") ?? layoutOptions()).agent_u
 const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
 // The state lock can take up to 15 s after any online request has finished.
 // Mistral can ask twice, with the API key and then with the browser sign-in.
-const LIMITS_TIMEOUT = 20_000, ONLINE_TIMEOUT = 35_000, MISTRAL_TIMEOUT = 50_000;
+const LIMITS_TIMEOUT = 20_000, ONLINE_TIMEOUT = 35_000, MISTRAL_TIMEOUT = 60_000;
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const CODEX_SESSIONS = () => `${home()}/.codex/sessions`;
 const SIDE_ID = "usage-side", SIDE_H = 62, SIDE_H3 = 84, MAX_ROWS = 6;

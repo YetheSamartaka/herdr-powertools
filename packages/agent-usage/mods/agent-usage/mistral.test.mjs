@@ -69,6 +69,34 @@ test('Vibe counts each accepted reply once and adds only the usage missing from 
   assert.deepEqual(run(['--no-mistral']).rows, []);
 });
 
+test('Vibe logs preserve reply dates and count migrated journal entries once', t => {
+  const { home, run } = fixture(t);
+  const dir = path.join(home, '.vibe', 'logs', 'session', 'unified', 'demo');
+  for (const name of ['logs', 'journal']) fs.mkdirSync(path.join(dir, name), { recursive: true });
+  const reply = (sequence, time_unix_ms) => JSON.stringify({ type: 'core_input', sequence, payload: { input: {
+    determinism: { time_unix_ms }, command: { type: 'completion_succeeded',
+      result: { usage: { input_tokens: 10, cached_input_tokens: 3, output_tokens: 2 } } },
+  } } });
+  const first = reply(3, now - 86400000);
+  const log = path.join(dir, 'logs', '0000000000000001-' + 'a'.repeat(32) + '.jsonl');
+  const model = JSON.stringify({ type: 'projection_delta', sequence: 2,
+    payload: { session_api: { agent_config: { completion: { model: 'sample' } } } } });
+  fs.writeFileSync(path.join(dir, 'journal', 'old.jsonl'), first + '\n');
+  fs.writeFileSync(path.join(dir, 'logs', 'other.jsonl'), reply(7, now) + '\n');
+  fs.writeFileSync(log, [model, first, reply(4, now - 1000), reply(5, now)].join('\n'));
+  const scan = () => {
+    const doc = run();
+    assert.deepEqual(run(['--no-rg']).rows, doc.rows);
+    return doc;
+  };
+  const doc = scan();
+  assert.equal(doc.rows.length, 2);
+  assert.notEqual(doc.rows[0].d, doc.rows[1].d);
+  for (const r of doc.rows) assert.deepEqual([r.model, r.n, r.in, r.cr, r.out], ['sample', 1, 7, 3, 2]);
+  fs.appendFileSync(log, '\n');
+  assert.equal(scan().top[0].tok, 36);
+});
+
 test('rotating a Vibe journal keeps saved replies on their day and recovers only unseen tokens', t => {
   const { home, run } = fixture(t);
   const dir = path.join(home, '.vibe', 'logs', 'session', 'unified', 'demo');

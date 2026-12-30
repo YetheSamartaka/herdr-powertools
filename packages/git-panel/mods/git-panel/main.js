@@ -1022,7 +1022,10 @@ export default class GitPanel extends View {
       this.models = { ...this.models, ...lists };
       this.remember("writerModels", JSON.stringify(this.models));
       this.askingModels = false;
-      if (this.picking) { this.picking = false; this.showWriters(); }
+      const request = this.picking;
+      this.picking = null;
+      if (request && this.handle.is_focused() && this.shows() && app()?.active !== false &&
+          request.root === this.root && request.on === this.on) this.showWriters();
       cx.notify();
     });
   }
@@ -1032,8 +1035,12 @@ export default class GitPanel extends View {
   chooseWriter(cx) {
     const lacking = [...this.writerTools ?? []].some((tool) => !this.models[tool]);
     if (!(Date.now() - this.askedAt < ASK_AGAIN)) this.askModels(cx);
-    if (this.askingModels && lacking) this.picking = true;
-    else this.showWriters();
+    if (this.askingModels && lacking) {
+      // The button normally leaves focus in the terminal. Give the panel focus
+      // now so a click back in the terminal cancels the pending menu.
+      this.handle.focus();
+      this.picking = { root: this.root, on: this.on };
+    } else this.showWriters();
   }
 
   showWriters() {
@@ -1912,7 +1919,7 @@ export default class GitPanel extends View {
       { icon: ICON("write"), spin: Boolean(this.writing), tip, off: !total && !this.writing, still: Boolean(this.writing || this.checkingWriters) })
         .min_w(0).flex_shrink(1).when(Boolean(this.writing), (e) => e.text_color(t.accent))
         .on_mouse_down("right", (_e, cx) => { this.chooseWriter(cx); cx.notify(); }))
-      .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), this.picking ? "Asking for models…" : "Choose commit-message writer", (cx) => this.chooseWriter(cx), { spin: this.picking }));
+      .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), this.picking ? "Asking for models…" : "Choose commit-message writer", (cx) => this.chooseWriter(cx), { spin: Boolean(this.picking) }));
   }
 
   work(t) {
@@ -2145,6 +2152,11 @@ export default class GitPanel extends View {
       .on_mouse_down("left", (_e, cx) => { this.press(); this.pressed = Date.now(); cx.notify(); })
       .on_mouse_down("right", () => this.press())
       .on_key_down((e, cx) => {
+        if (this.picking) {
+          this.picking = null;
+          cx.notify();
+          if (e.key === "escape") { cx.stop_propagation(); return; }
+        }
         if (e.key === "escape" && C.hasKeyboard(this.input)) { this.handle.focus(); cx.stop_propagation(); cx.notify(); }
         // In the filter, Escape empties it, and with nothing in it gives the keyboard back.
         else if (e.key === "escape" && C.hasKeyboard(this.find)) {

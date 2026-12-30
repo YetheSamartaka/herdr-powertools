@@ -1069,6 +1069,26 @@ test("Find highlights only the active occurrence and keeps the editor mounted", 
   assert.ok(!nodes.has("fe-source-1-body"));
 });
 
+test("Find hides the underlying editor and keeps matches on crowded pages of code", () => {
+  for (const line of ["const answer = 1;".repeat(240), "a=1;".repeat(60)]) {
+    const { editor, d, draw, nodes, fire, measureCell } = findView((line + "\n").repeat(48), "1", {
+      theme: () => ({ background: "#17191d40", foreground: "#eeeeef", selection: "match" }),
+    });
+    d.name = "example.js";
+    d.wrap = false;
+    editor.search(true);
+    draw();
+    measureCell();
+    fire("fe-source-1-body", "on_size_change", windowSize(1040, 960));
+    draw();
+    assert.equal(nodes.get("fe-source-1-body").props.bg, "#17191d");
+    const row = nodes.get("fe-source-1-0");
+    assert.equal(row.items.length, 4);
+    assert.equal(row.items[2].props.bg, "match");
+    assert.equal(texts(row.items[2]).join(""), "1");
+  }
+});
+
 test("Find scrolls to wrapped matches, keeps source line numbers and reflows on resize", () => {
   const { editor, d, f, draw, nodes, fire, measureCell } = findView("top\nhit123456hit1234567890hit\nend", "hit");
   d.wrap = true;

@@ -539,8 +539,8 @@ test("a Mistral check gets time for both sign-ins and the state lock", async () 
   await mod.look(cx, true);
   state["agent-usage.mistralQuotaNetwork"] = false;
   await mod.look(cx, true);
-  // Two attempts and the lock wait can each take 15 s.
-  assert.deepEqual(calls.map(([online, timeout]) => [online, timeout > 45_000]), [[true, true], [false, false]]);
+  // Allow 15 seconds for the key, 25 for browser sign-in and 15 for the lock.
+  assert.deepEqual(calls.map(([online, timeout]) => [online, timeout > 55_000]), [[true, true], [false, false]]);
 });
 
 test("omp's limits ride on the local limits step: on by default, online only by opt-in, never with Agent Usage off", async () => {

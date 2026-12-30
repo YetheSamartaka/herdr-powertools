@@ -9,8 +9,9 @@ import { chosenPlayer } from "./players.js";
 import { PLAYER_SIZE, likedSongMenu, panel, statusBar } from "./views.js";
 
 const MOD = "spotify-mini";
-const enabled = () => (shared("powertools.features") ?? layoutOptions()).spotify_mini !== false;
-const chosen = () => chosenPlayer(shared("powertools.features"));
+const preferences = () => shared("powertools.features") ?? layoutOptions();
+const enabled = () => preferences().spotify_mini !== false;
+const chosen = () => chosenPlayer(preferences());
 const directory = () => appHome() + "/data/" + MOD;
 const pinFile = () => directory() + "/playlists.json";
 // Goes up with each choice of an app, and when the player is switched off.

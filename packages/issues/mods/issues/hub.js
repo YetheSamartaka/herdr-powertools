@@ -87,25 +87,37 @@ export async function listLabels(repo, root, on) {
   return out.split("\n").filter(Boolean).map(line => JSON.parse(line)).map(l => ({ ...l, color: `#${l.color}` }));
 }
 
+// A label must stay one part of the address, even when a proxy decodes slashes.
+// Check new labels too so the panel can take them off again.
+export function checkLabelName(name) {
+  if (!name || name.split(/[\\/]/).some(part => part === "." || part === "..")) {
+    throw new Error(`The panel can't change the label “${name}”. Change it on GitHub.`);
+  }
+}
+
 // `color` is `rrggbb`.
 export async function createLabel(repo, { name, color, description }, root, on) {
+  checkLabelName(name);
   await api(repo, ["-X", "POST", `${parts(repo).base}/labels`, "-f", `name=${name}`, "-f", `color=${color}`, "-f", `description=${description}`], root, on);
   return { name, color: `#${color}`, description };
 }
 
 export async function addLabel(repo, number, name, root, on) {
+  checkLabelName(name);
   await api(repo, ["-X", "POST", `${parts(repo).base}/issues/${number}/labels`, "-f", `labels[]=${name}`], root, on);
 }
 
 // Add a label the panel's list has. GitHub makes a label it doesn't know when one is added to an issue,
 // so it is asked first: the list may be older than a label's removal, and none is made without a yes.
 export async function addListed(repo, number, name, root, on) {
+  checkLabelName(name);
   try { await api(repo, [`${parts(repo).base}/labels/${encodeURIComponent(name)}`, "--jq", ".name"], root, on); }
   catch (e) { throw /HTTP 404/.test(e.message) ? new Error(`The label “${name}” is no longer in this repository.`) : e; }
   await addLabel(repo, number, name, root, on);
 }
 
 export async function removeLabel(repo, number, name, root, on) {
+  checkLabelName(name);
   await api(repo, ["-X", "DELETE", `${parts(repo).base}/issues/${number}/labels/${encodeURIComponent(name)}`], root, on);
 }
 

@@ -305,6 +305,41 @@ test("labels are read and written on the repository's own host, with names sent 
   await assert.rejects(addLabel("me/a", 7, "bug", "/a", null), /Resource not accessible/);
 });
 
+test("GitHub label names with a dot or two as a whole path part never reach gh", async () => {
+  const calls = [];
+  app.exec = async (_, args) => { calls.push(args); return { code: 0, stdout: "" }; };
+  for (const name of ["", ".", "..", "./x", "x/..", "a/./b", "a\\..\\b", "a/..\\b"]) {
+    for (const change of [addListed, removeLabel, addLabel]) {
+      await assert.rejects(change("git.example.com/me/a", 7, name, "/a", null), /on GitHub/);
+    }
+    await assert.rejects(createLabel("me/a", { name }, "/a", null), /on GitHub/);
+  }
+  assert.deepEqual(calls, []);
+
+  const labels = ["v1.0", "a/b", ".github", "a/...", "a..b"];
+  const writes = github({ labels });
+  for (const name of labels) {
+    await addListed("me/a", 7, name, "/a", null);
+    await removeLabel("me/a", 7, name, "/a", null);
+    assert.deepEqual(writes.splice(0), [`POST repos/me/a/issues/7/labels labels[]=${name}`, `DELETE repos/me/a/issues/7/labels/${encodeURIComponent(name)}`]);
+  }
+});
+
+test("GitHub checks every priority before it creates, adds or removes any label", async () => {
+  const has = ["P2", "P1/../old"];
+  const writes = github({ labels: ["P0", ...has], has });
+  await assert.rejects(setPriority("me/a", 7, 0, false, "/a", null), /on GitHub/);
+  await assert.rejects(setPriority("me/a", 7, null, false, "/a", null), /on GitHub/);
+  await assert.rejects(addPriority("me/a", 7, "P0", "/a", null), /on GitHub/);
+  assert.deepEqual(writes, []);
+  const stale = github({ labels: ["bug"], has });
+  await assert.rejects(setPriority("me/a", 7, 0, true, "/a", null), /on GitHub/);
+  assert.deepEqual(stale, []);
+  const other = github({ labels: ["P0", "."], has: ["."] });
+  await setPriority("me/a", 7, 0, false, "/a", null);
+  assert.deepEqual(other, ["POST repos/me/a/issues/7/labels labels[]=P0"]);
+});
+
 test("a label from the list is added only while the repository still has it, so GitHub never makes one", async () => {
   let writes = github({ labels: ["bug", "a/b"] });
   await addListed("me/a", 7, "a/b", "/a", null);

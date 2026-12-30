@@ -7,7 +7,7 @@
 // sub-issues come first, and labels are read by the spellings repositories commonly use
 // (priorityOf, typeOf, areaOf, isBlockedLabel below).
 
-import { readIssues, readIssue, writeIssue, labelsOf, listLabels, addLabel, removeLabel, createLabel as makeLabel, forgeName, repoName, loginOf } from "./forge.js";
+import { readIssues, readIssue, writeIssue, labelsOf, listLabels, checkLabelName, addLabel, removeLabel, createLabel as makeLabel, forgeName, repoName, loginOf } from "./forge.js";
 
 // Does the error of `gh` or `tea` say that its login can't see the repository (any more), or that it has
 // none? Not when the server is out of reach or the rate limit is used up: that passes, and says nothing
@@ -125,19 +125,26 @@ export async function createLabel(repo, { name, color, description = "" }, root,
   return makeLabel(repo, { name, color, description }, root, on, login);
 }
 
-// Leave an issue that has the labels `now` with one priority label, `name`, or with none (null).
+// Check all the old priorities before creating or adding a replacement.
+export async function priorityNames(repo, number, root, on, login) {
+  const names = (await labelsOf(repo, number, root, on, login)).filter(isPriority);
+  for (const name of names) checkLabelName(repo, name);
+  return names;
+}
+
+// Leave an issue that has the priorities `now` with one priority label, `name`, or with none (null).
 // GitHub takes names that differ only in case for the same label. The answer is the issue's labels
 // after the last change where forge.js says them, as for Forgejo, else undefined.
 async function onlyPriority(repo, number, name, now, root, on, login) {
   const same = x => x.toLowerCase() === name?.toLowerCase();
   let labels = name !== null && !now.some(same) ? await addLabel(repo, number, name, root, on, login) : undefined;
-  for (const other of now.filter(x => isPriority(x) && !same(x))) labels = await removeLabel(repo, number, other, root, on, login);
+  for (const other of now) if (!same(other)) labels = await removeLabel(repo, number, other, root, on, login);
   return labels;
 }
 
 // Give an issue a priority label the repository has, as its only one. It answers as onlyPriority() does.
 export async function addPriority(repo, number, name, root, on, login = loginOf(repo, on)) {
-  return onlyPriority(repo, number, name, await labelsOf(repo, number, root, on, login), root, on, login);
+  return onlyPriority(repo, number, name, await priorityNames(repo, number, root, on, login), root, on, login);
 }
 
 // Make `priority` (0-3, or null for none) the issue's only priority label, and return that
@@ -147,7 +154,7 @@ export async function addPriority(repo, number, name, root, on, login = loginOf(
 // without it nothing is written and the answer is { missing: the label's name }. The issue's labels
 // are read again first, so a label someone added since the panel last read it is kept.
 export async function setPriority(repo, number, priority, create, root, on) {
-  const login = loginOf(repo, on), now = await labelsOf(repo, number, root, on, login);
+  const login = loginOf(repo, on), now = await priorityNames(repo, number, root, on, login);
   let want = null;
   if (priority !== null) {
     const all = await listLabels(repo, root, on, () => true, login);

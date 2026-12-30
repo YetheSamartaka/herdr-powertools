@@ -23,7 +23,7 @@ import { v_flex, h_flex, Popover, Scrollbar, ScrollHandle, TextView, InputState,
 import { spaces, panes, focused, exec, theme, props, window, layout, layoutOptions, shared, nextCommand, openOverlay, run, checking, keys, knownAgents, notify } from "herdr";
 import { repoOf, listLabels, addLabel, addListed, removeLabel, forgeName, repoName, keepLogin, loginOf } from "./forge.js";
 import { fetchIssues, isDenied, search, grouped, VIEWS, forAgent, ago, age, setPriority, editIssue, isPriority, isBlocked, isWaiting, classify, areaOf, typeOf,
-  priorityLabel, priorityLevels, createLabel, addPriority, tidyBody, branchFor, startArgs, START_TEXT,
+  priorityLabel, priorityLevels, priorityNames, createLabel, addPriority, tidyBody, branchFor, startArgs, START_TEXT,
   inProgress, PULL_WORDS, UNIX, COPY_TEXT, CUT_UNREAD } from "./data.js";
 import Menu, { token, waiting, take } from "./menu.js";
 import * as C from "./controls.js";
@@ -831,6 +831,8 @@ export default class Issues extends View {
   newLabel(i, name, cx) {
     this.write(i.number, "labels", cx, async (repo, root, on, cx) => {
       const login = loginOf(repo, on);
+      // Check before creating the label. addPriority reads again in case the issue changed meanwhile.
+      if (isPriority(name) && forgeName(repo) === "GitHub") await priorityNames(repo, i.number, root, on, login);
       // The list may be stale: a label someone made meanwhile is just added (and the list read again).
       let made;
       try { made = await createLabel(repo, { name }, root, on, login); }

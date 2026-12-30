@@ -26,6 +26,11 @@ export const keepLogin = forgejo.keepLogin;
 // The one that a change begun now goes out with, for each of its steps below. Undefined for GitHub: `gh` has its own.
 export const loginOf = forgejo.loginOf;
 
+// Forgejo can remove a label by number even when its name cannot go in an address.
+export function checkLabelName(repo, name) {
+  if (!forgejo.is(repo)) hub.checkLabelName(name);
+}
+
 export const readIssues = (repo, ...rest) => forgeOf(repo).readIssues(repo, ...rest);
 export const readIssue = (repo, ...rest) => forgeOf(repo).readIssue(repo, ...rest);
 export const writeIssue = (repo, ...rest) => forgeOf(repo).writeIssue(repo, ...rest);

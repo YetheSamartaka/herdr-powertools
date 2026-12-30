@@ -1010,6 +1010,27 @@ test("the label field: Enter only adds, a label made meanwhile is added, and a p
   assert.deepEqual([issue().priority, issue().names.includes("P2")], [0, false]);
 });
 
+test("a new priority is not created when the old one must be changed on GitHub", async () => {
+  const { panel, cx, writes, issue } = await editable({ labels: ["bug"], names: ["bug"] });
+  panel.expand(1, cx); await settle();
+  panel.askLabel(issue(), "P0", cx);
+  app.issues[0].labels.nodes.push({ name: "P1/./old", color: "000000" });
+  panel.asking.yes(cx); await settle();
+  assert.deepEqual(writes, []);
+  assert.match(panel.failed.get(1), /on GitHub/);
+});
+
+test("a priority added while a new label is being made is also replaced", async () => {
+  const p = await editable({ labels: ["P2"] });
+  const { panel, cx, writes, issue } = p;
+  let release;
+  p.gate = new Promise(done => { release = done; });
+  panel.newLabel(issue(), "P0", cx); await settle();
+  app.issues[0].labels.nodes.push({ name: "P2", color: "000000" });
+  release(); await settle();
+  assert.equal(writes.at(-1), "DELETE repos/me/a/issues/1/labels/P2");
+});
+
 test("each issue keeps a draft of its own", async () => {
   const p = await editable();
   const { panel, cx, writes } = p;

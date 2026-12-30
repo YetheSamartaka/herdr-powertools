@@ -10,11 +10,11 @@ import * as reduce from "./reduce.js";
 import { HOUR_MS, WEEK_MS } from "./pace.js";
 import { byDanger, limitBlock, verdict, widgetRows } from "./limits.js";
 import * as rules from "./model-rules.js";
-import { beginCheck, beginClaudeCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, visibleAgy, linkedViewAt, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow } from "./subscriptions.js";
+import { beginCheck, beginClaudeCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, rowNames, visibleAgy, linkedViewAt, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow, withCodexLogin } from "./subscriptions.js";
 
 const source = name => new URL(name, import.meta.url);
 const dashboard = "agent-usage.limits";
-const panel = { ...mode, prepareRemote, layoutOptions: () => ({}), codexFiveHour, quotaPrefs, collectionKey, quotaFlags, subscriptionName, visibleAgy, linkedViewAt, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow, shared: () => undefined, AGENT_LIST: AGENTS, AGENT_IDS, COLLECT_DEVCONTAINERS, QUOTA_AGENT_IDS, agentOf, agentsOn, HOUR_MS, WEEK_MS };
+const panel = { ...mode, prepareRemote, layoutOptions: () => ({}), codexFiveHour, quotaPrefs, collectionKey, quotaFlags, subscriptionName, rowNames, visibleAgy, linkedViewAt, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow, withCodexLogin, shared: () => undefined, AGENT_LIST: AGENTS, AGENT_IDS, COLLECT_DEVCONTAINERS, QUOTA_AGENT_IDS, agentOf, agentsOn, HOUR_MS, WEEK_MS };
 
 test("the widget applies switches on redraw and ignores a poll for the old selection", async () => {
   const { cx, settle } = events();
@@ -23,7 +23,7 @@ test("the widget applies switches on redraw and ignores a poll for the old selec
       mistral: { ...week, start: now - 3 * WEEK_MS }, agy: { gemini: { label: "Agy Gemini", at: now, week } } },
     "agent-usage.agyQuotaNetwork": true, "agent-usage.mistralQuotaNetwork": true };
   const shared = key => state[key];
-  const mod = view(source("glance.js"), { layoutOptions: () => ({}), shared, mergeAgy, codexFiveHour, settingsSources, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, checking: () => true, app: () => ({ active: true }), AGENTS, quotaAgentsOn, quotaPrefs, widgetRows, SIDEBAR_HIDDEN, codexAccountRow,
+  const mod = view(source("glance.js"), { layoutOptions: () => ({}), shared, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, checking: () => true, app: () => ({ active: true }), AGENTS, quotaAgentsOn, quotaPrefs, widgetRows, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin,
     theme: () => ({}), layout: () => null });
   mod.init(cx, "side");
   mod.side = (_t, rows) => rows.map(r => r.agent.split(":")[0]);
@@ -56,7 +56,7 @@ test("the widget applies switches on redraw and ignores a poll for the old selec
 test("publishing limits preserves disabled quotas and OpenCode uses a tinted icon", () => {
   let limits = { at: 1, claude: { pct: 12 } };
   const glyph = { text_color(color) { this.color = color; return this; }, w() { return this; }, h() { return this; }, flex_none() { return this; } };
-  const { publishLimits } = functionsFrom(source("glance.js"), { QUOTA_AGENTS, shared: () => limits,
+  const { publishLimits } = functionsFrom(source("glance.js"), { QUOTA_AGENTS, collectedAt, shared: () => limits,
     setShared: (_key, next) => { limits = next; } }, ["publishLimits"]);
   const { agentIcon } = functionsFrom(source("usage-icon.js"), { AGENTS, theme: () => ({ foreground: "#abc" }),
     image: path => { glyph.path = path; return glyph; }, svg: path => { glyph.path = path; return glyph; } }, ["agentIcon"]);

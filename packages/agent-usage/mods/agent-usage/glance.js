@@ -18,8 +18,9 @@
 // sources. Claude's comes with the limits step. For Codex that step gives only the login and since
 // when a session reading is its (`codexLogin`). The dialog's reading has the collection's own.
 //
-// Each subscription has a row for its most urgent window. The shared footer previews the
-// hovered row. The rail keeps every icon and percentage, with the full reading on hover.
+// Each subscription has a row. The bar follows the most urgent window. The figures show the
+// five-hour and weekly percentages, or the monthly percentage with an M. The shared footer
+// previews the hovered row. The rail keeps every icon and those figures, with the full reading on hover.
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -28,7 +29,7 @@ import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, limitRow
 import * as C from "./controls.js";
 import { agentIcon } from "./usage-icon.js";
 import { QUOTA_AGENTS, quotaAgentsOn } from "./usage-agents.js";
-import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral, SIDEBAR_HIDDEN, codexAccountRow } from "./subscriptions.js";
+import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin } from "./subscriptions.js";
 import { WEEK_MS } from "./pace.js";
 import { runLocal } from "./local-run.js";
 import { sh } from "./sh.js";
@@ -37,7 +38,7 @@ const usageOn = () => (shared("powertools.features") ?? layoutOptions()).agent_u
 const CACHE = () => `${home()}/.claude/statusline/.usage-cache.json`;
 // The state lock can take up to 15 s after any online request has finished.
 // Mistral can ask twice, with the API key and then with the browser sign-in.
-const LIMITS_TIMEOUT = 20_000, ONLINE_TIMEOUT = 35_000, MISTRAL_TIMEOUT = 50_000;
+const LIMITS_TIMEOUT = 20_000, ONLINE_TIMEOUT = 35_000, MISTRAL_TIMEOUT = 60_000;
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const CODEX_SESSIONS = () => `${home()}/.codex/sessions`;
 const SIDE_ID = "usage-side", SIDE_H = 62, SIDE_H3 = 84, MAX_ROWS = 6;
@@ -85,9 +86,9 @@ function snapshotCodex(s) {
 // Keep a dated unlimited Copilot reading so it can retire an older finite one.
 function snapshotMonth(w) {
   if (!w || w.at == null) return null;
-  if (w.none && !w.stale && !w.free && !w.unlimited && w.entitlement !== 0) return null;
+  if (w.none && !w.stale && !w.week && !w.free && !w.unlimited && w.entitlement !== 0) return null;
   return { at: w.at, cacheMachine: w.cacheMachine, cacheKey: w.cacheKey, pct: w.pct ?? null, resets: w.end ?? w.stale ?? null, start: w.start ?? null,
-    entitlement: w.entitlement ?? null, unlimited: w.unlimited === true, ...(w.free && { free: w.free }) };
+    entitlement: w.entitlement ?? null, unlimited: w.unlimited === true, ...(w.free && { free: w.free }), ...(w.week && { week: w.week }) };
 }
 
 function snapshotWeek(w) {
@@ -138,7 +139,12 @@ export function publishLimits(s) {
     limits.cacheAt = previous.cacheAt;
   }
   // Keep the last reading across off/on, including limits collected on other machines.
-  for (const { id } of QUOTA_AGENTS) if (!s.agents.includes(id)) limits[id] = previous?.[id] ?? null;
+  limits.readAt = {};
+  for (const { id } of QUOTA_AGENTS) {
+    const read = s.agents.includes(id);
+    limits.readAt[id] = read ? s.at : previous ? collectedAt(previous, id) : 0;
+    if (!read) limits[id] = previous?.[id] ?? null;
+  }
   setShared(DASHBOARD_LIMITS, limits);
 }
 
@@ -148,9 +154,11 @@ export default class Glance {
     this.onStart = onStart;
     this.hasDialog = hasDialog;
     this.reading = null;   // Claude's limits and the time of their reading
+    this.claudeAt = 0;     // the poll that settled on this computer's own; 0: the collection's
     this.codex = null;     // { week, short }: the session file's or the snapshot's, by codexPick
     this.codexKeep = {}; // codexPick's held readings and resets, keyed by "week" or duration in ms
     this.codexAt = 0;
+    this.codexLoginAcct = null;
     this.copilot = null;   // its month: the limits step's or the snapshot's, the newer
     this.mistral = null;
     this.mistralAt = 0;
@@ -163,6 +171,7 @@ export default class Glance {
     this.quotas = [];
     this.prefs = quotaPrefs(shared);
     this.dashboardAt = 0;
+    this.restored = false; // whether the last poll's saved sources were looked at
     this.enabled = quotaAgentsOn(shared);
     this.pollId = 0;
     this.refreshing = null;
@@ -194,7 +203,9 @@ export default class Glance {
 
   // The sidebar and Settings use the same winner when a full scan overlaps
   // a local poll. An empty successful scan counts, a failed one does not.
-  publishSources(doc, now, onlineCopilot) {
+  // `codex`: the Codex reading this poll shows ({ at, reading }), undefined when it settled none.
+  // `claude`: the same for Claude, with a null reading when the collection's is shown.
+  publishSources(doc, now, onlineCopilot, codex, claude) {
     const next = { ...shared(POLL_SOURCES) };
     const at = doc?.quotasAt ?? doc?.at ?? now;
     if (doc && at >= (next.quotasAt ?? 0)) {
@@ -206,12 +217,17 @@ export default class Glance {
       next.cacheAt = cacheAt;
       next.copilot = doc.limits.copilot;
     }
-    // Claude's account as this poll read it, for Settings to group by without a dashboard.
-    const claude = doc?.limits?.claude;
-    if (claude !== undefined && this.enabled.includes("claude") && at >= (next.acctAt ?? 0)) {
-      next.acctAt = at;
-      next.claudeAcct = claude?.acct ?? null;
-      next.claudePlan = claude?.plan ?? null;
+    // Claude's and Codex's readings are the sidebar's own, also without a collector reply. Settings
+    // names the account of the row that is shown, not the last collection's.
+    if (claude && claude.at >= (next.claudeAt ?? 0)) {
+      next.claudeAt = claude.at;
+      next.claude = claude.reading;
+    }
+    // `at` is when it was settled, as for this.codexAt: a poll that didn't read Codex again must
+    // not pass an older reading for newer than a collection's.
+    if (codex && codex.at >= (next.codexAt ?? 0)) {
+      next.codexAt = codex.at;
+      next.codex = codex.reading;
     }
     if (onlineCopilot && now >= (next.onlineAt ?? 0)) {
       this.copilotOnlineAt = next.onlineAt = now;
@@ -220,9 +236,9 @@ export default class Glance {
     }
     const mistral = doc?.limits?.mistral;
     if (mistral?.at > (next.mistral?.at ?? 0) && quotaPrefs(shared).mistralOnline) {
-      next.mistral = { at: mistral.at, ...mistral.month };
+      next.mistral = { at: mistral.at, ...mistral.month, ...(mistral.week && { week: mistral.week }) };
     }
-    if (doc || onlineCopilot) setShared(POLL_SOURCES, next);
+    if (doc || onlineCopilot || codex || claude) setShared(POLL_SOURCES, next);
     this.syncSources(settingsSources(shared));
   }
 
@@ -249,12 +265,36 @@ export default class Glance {
     return observed;
   }
 
+  // After a restart the last poll's saved sources stand until this widget has polled itself, also
+  // without a dashboard collection (Simple mode): Settings shows them, by the same rule.
+  restorePoll() {
+    this.restored = true;
+    const poll = shared(POLL_SOURCES);
+    if (!poll) return false;
+    const collected = shared(DASHBOARD_LIMITS) ?? {};
+    const saved = id => poll[id] && poll[id + "At"] >= collectedAt(collected, id);
+    if (saved("claude")) {
+      this.reading = poll.claude;
+      this.claudeAt = poll.claudeAt;
+    }
+    if (saved("codex")) {
+      this.codex = poll.codex;
+      this.codexAt = poll.codexAt;
+    }
+    this.syncSources(settingsSources(shared));
+    return true;
+  }
+
   syncDashboard(now) {
+    const restored = !this.restored && this.restorePoll();
     const update = shared(DASHBOARD_LIMITS);
-    if (!update || update.at <= this.dashboardAt) return false;
+    if (!update || update.at <= this.dashboardAt) return restored && this.updateShown(now);
     this.dashboardAt = update.at;
-    if (!this.reading || !update.agents || update.agents.includes("claude")) this.reading = update.claude;
-    if (!this.codex || !update.agents || update.agents.includes("codex")) {
+    // A poll that read Claude or Codex after this collection did, and settled first, stands:
+    // settingsSources() has the same rule, so Settings names the account of the row shown here.
+    const read = id => !update.agents || update.agents.includes(id);
+    if (!this.reading || (read("claude") && update.at > this.claudeAt)) this.reading = update.claude;
+    if (!this.codex || (read("codex") && update.at > this.codexAt)) {
       this.codex = update.codex;
       this.codexAt = update.at;
     }
@@ -299,7 +339,10 @@ export default class Glance {
       const [doc, local, codex, agy] = await Promise.all([
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
-        !on("codex") ? null : checkCodex ? Promise.all([tail, step]).then(([file, d]) => this.readCodex(id, file, d?.codexLogin)) : this.codex,
+        !on("codex") ? null : checkCodex ? Promise.all([tail, step]).then(([file, d]) => {
+          if (typeof d?.codexLogin?.acct === "string") this.codexLoginAcct = d.codexLogin.acct;
+          return this.readCodex(id, file, d?.codexLogin);
+        }) : this.codex,
         checkAgy ? this.readAgy() : this.agy,
       ]);
       if (!usageOn()) return this.stop();
@@ -314,30 +357,36 @@ export default class Glance {
       this.prefs.claudeSources = sources.claudeSources;
       this.prefs.codexSources = sources.codexSources;
       this.prefs.mistralSignedOut = sources.mistralSignedOut;
-      this.publishSources(doc, now, onlineCopilot);
+      const collected = shared(DASHBOARD_LIMITS)?.claude;
+      // The limits step's reading is the newest of the collector's rule: it stands. Read from the
+      // file alone, the local stat only has whole seconds: keep the collected peak for the same week
+      // of the same account. Else the collection's is shown, which may be a connected machine's.
+      let own = null;
+      if (local?.checked) own = local;
+      else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
+        if (local.resets && local.resets === collected?.resets && local.acct === collected.acct && local.plan === collected.plan) local.pct = Math.max(local.pct, collected.pct);
+        own = local;
+      }
+      // A dashboard collection published meanwhile has the newer readings.
+      const settled = dashboardAt === this.dashboardAt;
+      this.publishSources(doc, now, onlineCopilot,
+        on("codex") && settled ? { at: checkCodex ? now : this.codexAt, reading: codex } : undefined,
+        on("claude") && settled ? { at: now, reading: own } : undefined);
       if (dashboardAt !== this.dashboardAt) {
         if (this.updateShown(Date.now())) cx.notify();
         return;
       }
-      const collected = shared(DASHBOARD_LIMITS)?.claude;
-      // The limits step's reading is the newest of the collector's rule: it stands. Read from the
-      // file alone, the local stat only has whole seconds: keep the collected peak for the same week
-      // of the same account.
       if (on("claude")) {
-        if (local?.checked) this.reading = local;
-        else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
-          if (local.resets && local.resets === collected?.resets && local.acct === collected.acct && local.plan === collected.plan) local.pct = Math.max(local.pct, collected.pct);
-          this.reading = local;
-        } else this.reading = collected ?? null;
+        this.reading = own ?? collected ?? null;
+        this.claudeAt = own ? now : 0;
       }
       if (on("codex")) {
         this.codex = codex;
         if (checkCodex) this.codexAt = now;
       }
       if (this.updateShown(Date.now())) cx.notify();
-      // Without a collector reply, publishSources made no shared write.
-      // Wake both views after applying the local fallbacks, including changes
-      // to windows that aren't the sidebar's most urgent one.
+      // Without a collector reply, wake both views after applying the local fallbacks,
+      // including changes to windows that aren't the sidebar's most urgent one.
       if (!doc && !onlineCopilot && this.hasDialog?.()) {
         setShared(POLL_SOURCES, { ...shared(POLL_SOURCES), fallbackAt: now });
       }
@@ -352,7 +401,7 @@ export default class Glance {
 
   rows(now, prefs, makeRows = widgetRows, enabled = this.enabled) {
     const on = (id) => enabled.includes(id);
-    const rows = makeRows(on("claude") ? this.reading : null, on("codex") ? this.codex : null, now, on("copilot") ? this.copilot : null,
+    const rows = makeRows(on("claude") ? this.reading : null, on("codex") ? withCodexLogin(this.codex, this.codexLoginAcct) : null, now, on("copilot") ? this.copilot : null,
       on("agy") && prefs.online ? this.agy : null, this.quotas, prefs, on("copilot") ? this.online : [], on("mistral") ? this.mistral : null);
     if (this.role !== "side" || makeRows !== widgetRows) return rows;
     const hidden = prefs.sidebarHidden ?? {};
@@ -364,16 +413,10 @@ export default class Glance {
   }
 
   hideButton(t, id) {
-    return div().id(`usage-hide-${id}`).size(13).flex_none().flex().items_center().justify_center().rounded(3)
-      .text_size(12).text_color(t.muted).cursor_pointer()
-      .hover((st) => st.bg(t.hover).text_color(t.foreground))
-      .tooltip("Hide from sidebar")
-      .tab_index(0).role("button").accessibility_label("Hide from sidebar")
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        this.hideFromSidebar(id);
-      })
-      .child("×");
+    return C.icon(t, `usage-hide-${id}`, C.chrome("x"), "Hide from sidebar", (cx) => {
+      cx.stop_propagation();
+      this.hideFromSidebar(id);
+    }, { place: "row" }).text_color(t.dim);
   }
 
   updateShown(now) {
@@ -513,8 +556,13 @@ export default class Glance {
     const a = byDuration(file), b = byDuration(snap);
     const shorts = [...new Set([...a.keys(), ...b.keys()])].map(ms => pick(ms, a.get(ms), b.get(ms))).filter(Boolean);
     const week = pick("week", file?.week, snap?.week);
-    // The reading's account is that of the source its week came from, else its first short window's.
-    const named = week ? from.week : shorts.length ? from[shorts[0].windowMs] : null;
+    // The reading's account is that of the sources its running windows came from, and none when they
+    // differ: without a login, the file's window beside the snapshot's could be another account's,
+    // under its name. With no window running: the week's, else the first short window's.
+    const now = Date.now(), running = x => x?.pct != null && x.resets > now;
+    const live = [...(running(week) ? [from.week] : []), ...shorts.filter(running).map(x => from[x.windowMs])];
+    const named = live.length ? (live.every(a => a === live[0]) ? live[0] : null)
+      : week ? from.week : shorts.length ? from[shorts[0].windowMs] : null;
     return { week, shorts, short: shorts[0] ?? null, ...(named && { acct: named }) };
   }
 
@@ -664,7 +712,7 @@ export default class Glance {
       .child(refresh)));
 
     const preview = (row, x) => row.id(`usage-row-${x.agent}`)
-      .when(width < 250 || Boolean(x.source) || x.agent.startsWith("q:") || x.agent.startsWith("agy:"), (d) => d.tooltip(this.tip(x)))
+      .when(width < 250 || x.agent === "mistral" || Boolean(x.source) || x.agent.startsWith("q:") || x.agent.startsWith("agy:"), (d) => d.tooltip(this.tip(x)))
       .on_hover((over, cx) => {
         if (!over && this.hoverAgent !== x.agent) return;
         this.hoverAgent = over ? x.agent : null;
@@ -678,7 +726,7 @@ export default class Glance {
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.month ? `${x.label} month` : x.label))
         .when(codexAccountRow(x.agent), (d) => d.child(this.hideButton(t, x.agent)))
         .when(Boolean(x.login), (d) => d.child(this.loginButton(t)))
-        .when(!x.reset && !x.login, (d) => d.child(div().text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`))));
+        .when(!x.reset && !x.login, (d) => d.child(div().text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(x.figures ?? `${x.pct}%`))));
       if (!x.reset && !x.login) row.child(this.track(t, x, 4, 8));
       el.child(row);
     } else {
@@ -690,7 +738,7 @@ export default class Glance {
       const nameW = Math.min(Math.round((width - 32) * 0.45), Math.max(width < 210 ? 62 : 74, 17 + Math.ceil(longest * 11.5 * 0.56)));
       const list = this.scrollRows(rows) ? v_flex().id("usage-scroll").flex_1().min_h(0).gap(5).overflow_y_scroll() : el;
       for (const x of rows) {
-        const row = preview(h_flex().h(x.login ? 20 : 13).flex_none().gap(width < 210 ? 6 : 10).items_center(), x);
+        const row = preview(h_flex().h(20).flex_none().gap(width < 210 ? 6 : 10).items_center(), x);
         row.child(h_flex().w(nameW).flex_none().gap(5).items_center()
           .child(agentIcon(x.agent, 12))
           .child(div().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
@@ -698,7 +746,7 @@ export default class Glance {
           .when(Boolean(x.login), (d) => d.child(div().flex_1()).child(this.loginButton(t)))
           .when(!x.reset && !x.login, (d) => d.child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8))))
           .when(codexAccountRow(x.agent), (d) => d.child(this.hideButton(t, x.agent)))
-          .when(!x.reset && !x.login, (d) => d.child(div().w(32).flex_none().text_right().whitespace_nowrap().text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(`${x.pct}%`)));
+          .when(!x.reset && !x.login, (d) => d.child(div().w(width < 210 ? 58 : 68).flex_none().text_right().whitespace_nowrap().text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(x.figures ?? `${x.pct}%`)));
         list.child(row);
       }
       if (list !== el) el.child(list);
@@ -736,7 +784,7 @@ export default class Glance {
       el.child(v_flex().id(`usage-rail-${x.agent}`).flex_none().items_center().tooltip(this.tip(x))
         .child(h_flex().gap(2).items_center().h(14)
           .child(agentIcon(x.agent, 10))
-          .child(div().font_family(MONO()).text_size(10.5).font_semibold().text_color(x.old ? t.dim : levelColor(x.level, t)).child(x.reset ? "—" : `${x.pct}%`)))
+          .child(div().font_family(MONO()).text_size(10.5).font_semibold().text_color(x.old ? t.dim : levelColor(x.level, t)).child(x.reset ? "—" : (x.figures ?? `${x.pct}%`))))
         .when(!x.reset, (d) => d.child(div().w(28).child(this.track(t, x, 2, 0)))));
     }
     return el;

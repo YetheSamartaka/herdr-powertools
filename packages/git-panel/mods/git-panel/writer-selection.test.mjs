@@ -61,8 +61,11 @@ function setup(installed, saved = null, failure = null, { lists = null, ask = as
     TextareaState: state, InputState: state, Rows, ScrollHandle: { new() {} }, VirtualListScrollHandle: { new() {} },
     div: make, h_flex: make, svg: make, C: { tool, icon: make },
   });
-  const cx = { spawn: fn => fn(cx), timer: { every() {} }, focus_handle() {}, stop_propagation() {}, notify() {}, bind_keys() {} };
+  let focused;
+  const cx = { spawn: fn => fn(cx), timer: { every() {} }, stop_propagation() {}, notify() {}, bind_keys() {},
+    focus_handle: () => ({ focus() { focused = this; }, is_focused() { return focused === this; } }) };
   panel.init({}, cx);
+  panel.shows = () => true;
   Object.assign(panel, { root: "/repo", on: "remote", sel: { kind: "work" }, status: { staged: [1], unstaged: [] } });
   panel.showDraft(JSON.stringify([panel.on, panel.root]));
   panel.setDraft(panel.draftKey, "Draft");
@@ -228,6 +231,28 @@ test("the first picker waits for the lists, and the next ones open at once", asy
   panel.chooseWriter(cx);
   assert.equal(menus.length, 2);
   assert.equal(asked.length, 1);
+});
+
+test("leaving the panel while models load keeps the lists without opening a menu", async () => {
+  for (const change of ["focus", "hide", "repository"]) {
+    let answer;
+    const { panel, cx } = setup(["claude"], null, null, { ask: () => new Promise(resolve => { answer = resolve; }) });
+    const menus = [];
+    panel.menu = m => menus.push(m);
+    await turn();
+    panel.chooseWriter(cx);
+    assert.ok(panel.handle.is_focused());
+    if (change === "focus") cx.focus_handle().focus();
+    if (change === "hide") panel.shows = () => false;
+    if (change === "repository") panel.root = "/other";
+    answer(LISTS);
+    await turn();
+    assert.equal(menus.length, 0, change);
+    assert.ok(!panel.picking);
+    panel.shows = () => true;
+    panel.chooseWriter(cx);
+    assert.equal(menus[0].groups[0].writers[0].title, "Haiku 5.5");
+  }
 });
 
 test("a kept list opens the picker at once, and is asked for again behind it", async () => {

@@ -81,3 +81,75 @@ async function checkWrappers(t, earlyExit) {
 
 test('quota timeouts stop Agy, Codex and Copilot behind live wrappers', t => checkWrappers(t, false));
 test('quota timeouts stop Agy, Codex and Copilot after the launcher exits', t => checkWrappers(t, true));
+
+test('Claude and Vibe get time to finish on timeout, and a stuck check still ends', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-stop-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const cli = path.join(home, 'slow.mjs');
+  fs.writeFileSync(cli, `
+    import { writeFileSync } from 'node:fs';
+    const name = process.argv[2];
+    const start = Date.now();
+    process.on('SIGTERM', () => {
+      writeFileSync(name, JSON.stringify({ pid: process.pid, waited: Date.now() - start }));
+      if (name.endsWith('claude')) setTimeout(() => {
+        writeFileSync(name + '-saved', 'yes');
+        process.exit(0);
+      }, 100);
+    });
+    setTimeout(() => {}, 40000);
+  `);
+  const command = name => JSON.stringify([process.execPath, cli, path.join(home, name)]);
+  const env = { ...process.env, MISTRAL_API_KEY: '', HERDR_USAGE_CLAUDE: command('claude'),
+    HERDR_USAGE_VIBE_APP_SERVER: command('vibe') };
+  execFileSync(process.execPath, [collector, '--home', home, '--no-state', '--limits',
+    '--claude-quota-network', '--mistral-quota-network'], { env, timeout: 35000 });
+  assert.equal(fs.readFileSync(path.join(home, 'claude-saved'), 'utf8'), 'yes');
+  const vibe = JSON.parse(fs.readFileSync(path.join(home, 'vibe'), 'utf8'));
+  assert.ok(vibe.waited >= 20000);
+  for (let i = 0; i < 40 && alive(vibe.pid); i++) await sleep(50);
+  assert.equal(alive(vibe.pid), false);
+});
+
+test('Windows: background collector children do not allocate a console window', {
+  skip: process.platform !== 'win32',
+}, t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-nowindow-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const agyMarker = path.join(home, 'agy-hwnd.txt');
+  const dockerMarker = path.join(home, 'docker-hwnd.txt');
+  const probe = (marker, output) => [
+    'Add-Type -Namespace Probe -Name Console -MemberDefinition \'[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();\'',
+    `[IO.File]::WriteAllText('${marker.replaceAll("'", "''")}', [Probe.Console]::GetConsoleWindow().ToInt64().ToString())`,
+    `Write-Output '${output}'`,
+  ].join('; ');
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    HERDR_USAGE_AGY: JSON.stringify([ps, '-NoProfile', '-NonInteractive', '-Command', probe(agyMarker, '{"command":{"data":{"groups":[]}}}')]),
+    HERDR_USAGE_DOCKER: JSON.stringify([ps, '-NoProfile', '-NonInteractive', '-Command', probe(dockerMarker, '')]),
+  };
+  execFileSync(process.execPath, [collector, '--home', home, '--no-rg', '--no-state', '--agy-quota-network'], {
+    env,
+    timeout: 20000,
+    windowsHide: true,
+  });
+  assert.equal(fs.readFileSync(agyMarker, 'utf8').trim(), '0', 'quota CLI should not allocate a console window');
+  assert.equal(fs.readFileSync(dockerMarker, 'utf8').trim(), '0', 'docker helper should not allocate a console window');
+});
+
+test('collector passes windowsHide on every child_process spawn and sets CreateNoWindow in WINDOWS_QUOTA', () => {
+  const src = fs.readFileSync(collector, 'utf8');
+  assert.match(src, /\$start\.CreateNoWindow\s*=\s*\$true/);
+  for (const call of [
+    /spawnSync\('rg',[^\n]*windowsHide:\s*true/,
+    /spawn\('rg',[^\n]*windowsHide:\s*true/,
+    /spawn\(cmd,[^\n]*windowsHide:\s*true/,
+  ]) {
+    assert.match(src, call);
+  }
+});

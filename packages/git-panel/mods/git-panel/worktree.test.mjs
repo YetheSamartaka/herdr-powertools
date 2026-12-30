@@ -10,6 +10,11 @@ import { layout as lanes } from "./lanes.js";
 
 const source = name => new URL(`./${name}.js`, import.meta.url);
 
+test("functionsFrom keeps the shell export that makes Git report errors in English", () => {
+  const { PROBE } = functionsFrom(source("git-guard"), {}, ["PROBE"]);
+  assert.match(PROBE, /^export LC_ALL=C$/m);
+});
+
 function fixture(t) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "git-panel-probe-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));

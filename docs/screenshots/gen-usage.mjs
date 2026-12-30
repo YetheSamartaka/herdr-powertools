@@ -602,6 +602,7 @@ for (const [f, m] of files) fs.utimesSync(f, new Date(m), new Date(m));
 const statusline = path.join(HOME, '.claude', 'statusline', '.usage-cache.json');
 fs.mkdirSync(path.dirname(statusline), { recursive: true });
 fs.writeFileSync(statusline, JSON.stringify({
+  acct: '1'.repeat(64), // Give the demo Claude row a Name… button in Subscriptions.
   sevenDay: C_PCT, sevenDayResets: iso(C_RESETS),
   week: { resets: iso(C_RESETS), peak: C_PCT, samples },
 }));

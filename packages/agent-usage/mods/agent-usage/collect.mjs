@@ -18,7 +18,7 @@
 //   --no-quotas     skip local quota files (for connected machines)
 //   --claude-quota-network   allow Claude Code to read weekly account and Fable limits online
 //   --codex-quota-network    allow Codex CLI to read ChatGPT account limits online
-//   --mistral-quota-network  allow Vibe to read the monthly account budget
+//   --mistral-quota-network  allow Vibe to read the monthly and weekly limits
 //   --copilot-quota-network  allow Copilot CLI to refresh its quota online
 //   --agy-quota-network  allow `agy usage --json` to refresh quotas (may contact its backend)
 //   --agy-limits    only Agy's limits and limits.json: the sidebar's 5-minute poll
@@ -67,7 +67,7 @@
 //             hourly trail, recent samples and its restarts (week: { pct, resets, trail, samples, restarts },
 //             codexTrail) and the earlier weeks' peaks (weeks)
 //             agy: optional Antigravity five-hour and weekly windows by model group
-//             mistral: optional monthly Vibe budget
+//             mistral: optional Vibe month and week
 //             claudeOnline: optional weekly account and Fable limits, separate from the statusline
 //             codexOnline: optional five-hour and weekly account windows, separate from sessions
 //             copilotOnline: optional CLI snapshot, isolated from the cache and its history
@@ -324,7 +324,7 @@ function matchLines(data, needles, onLine) {
 }
 
 // The plain Node prefilter: reads a file in large pieces and decodes only the lines that match.
-function scanFile(file, needles, onLine) {
+function scanFile(file, needles, onLine, requireNewline = false) {
   let fd;
   try { fd = fs.openSync(file, 'r'); } catch { return; }
   const CH = 1 << 20;
@@ -345,23 +345,23 @@ function scanFile(file, needles, onLine) {
       emit(data);
       if (last + 1 < n) pending.push(Buffer.from(chunk.subarray(last + 1)));
     }
-    if (pending.length) emit(Buffer.concat(pending));
+    if (pending.length && !requireNewline) emit(Buffer.concat(pending));
   } finally {
     fs.closeSync(fd);
   }
 }
 
 function hasRg() {
-  try { return spawnSync('rg', ['--version'], { stdio: 'ignore' }).status === 0; } catch { return false; }
+  try { return spawnSync('rg', ['--version'], { stdio: 'ignore', windowsHide: true }).status === 0; } catch { return false; }
 }
 
 // ripgrep prefilter: onLine(file, line) for every matching line under roots.
-function rgScan(roots, needles, onLine) {
+function rgScan(roots, needles, onLine, glob = '*.jsonl') {
   return new Promise((resolve, reject) => {
-    const args = ['--no-config', '-uu', '-a', '-F', '-H', '--null', '-N', '--no-heading', '--color', 'never', '-g', '*.jsonl'];
+    const args = ['--no-config', '-uu', '-a', '-F', '-H', '--null', '-N', '--no-heading', '--color', 'never', '-g', glob];
     for (const n of needles) args.push('-e', n);
     args.push('--', ...roots);
-    const rg = spawn('rg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const rg = spawn('rg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let pending = [];
     let err = '';
     const line = (b, s, e) => {
@@ -841,6 +841,7 @@ public static void Enter() {
 [Usage.QuotaJob]::Enter()
 $start = New-Object System.Diagnostics.ProcessStartInfo
 $start.UseShellExecute = $false
+$start.CreateNoWindow = $true
 $start.FileName = $env:HERDR_QUOTA_EXE
 $start.Arguments = $env:HERDR_QUOTA_ARGS
 $start.RedirectStandardOutput = $true
@@ -872,12 +873,24 @@ function spawnQuota(cmd, args, stdin = 'ignore', launch = {}) {
     { ...options, env: { ...(options.env ?? process.env), HERDR_QUOTA_EXE: exe, HERDR_QUOTA_ARGS: line } });
 }
 
-function watchQuota(child, timeout, closed) {
+function watchQuota(child, timeout, closed, grace = 0) {
   let stopping = false;
-  const timer = setTimeout(stop, timeout);
+  // Give a CLI renewing a sign-in time to save its answer. Windows stops
+  // the entire job on exit, so let it run until the final deadline there.
+  const timer = setTimeout(() => {
+    if (stopping) return;
+    if (!grace || process.platform === 'win32' || !(child.pid > 1)) return stop();
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { return stop(); }
+    stopping = true;
+    force = setTimeout(kill, grace);
+  }, timeout + (process.platform === 'win32' ? grace : 0));
+  let force;
   function stop() {
     if (stopping) return;
     stopping = true;
+    kill();
+  }
+  function kill() {
     const pid = child.pid;
     if (pid > 1) {
       if (process.platform !== 'win32') {
@@ -894,6 +907,7 @@ function watchQuota(child, timeout, closed) {
   child.stdout.once('error', stop);
   child.once('close', code => {
     clearTimeout(timer);
+    clearTimeout(force);
     closed(!stopping && code === 0);
   });
   return stop;
@@ -934,7 +948,7 @@ function refreshClaudeQuota(home, customHome, fixedTime) {
     try { child = spawnQuota(cmd, args, 'pipe', { env }); } catch { return resolve(null); }
     if (!child) return resolve(null);
     let reply;
-    const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply ?? null : null));
+    const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply ?? null : null), 3000);
     const bytes = Buffer.alloc(256 * 1024);
     let offset = 0, size = 0;
     child.stdout.on('data', chunk => {
@@ -959,6 +973,29 @@ function refreshClaudeQuota(home, customHome, fixedTime) {
   });
 }
 
+// Vibe uses resetAt for the month and resetsAt for the week. A week
+// that starts on the next request has no reset time yet.
+function vibeBudget(budget, at) {
+  const reading = { at };
+  const resets = typeof budget?.resetAt === 'string' ? Date.parse(budget.resetAt) : NaN;
+  const pct = budget?.usagePercentage;
+  const start = monthBefore(resets);
+  if (Number.isFinite(pct) && pct >= 0 && resets > at && start <= at) {
+    reading.month = { start, resets, pct: Math.min(100, pct) };
+  }
+  if (Array.isArray(budget?.windows)) {
+    for (const w of budget.windows) {
+      if (w?.name !== 'week' || typeof w.resetsAt !== 'string') continue;
+      const end = Date.parse(w.resetsAt), used = w.usagePercentage;
+      if (Number.isFinite(used) && used >= 0 && end > at && end <= at + 7 * 86400000) {
+        reading.week = { pct: Math.min(100, used), resets: end };
+        break;
+      }
+    }
+  }
+  return reading.month || reading.week ? reading : null;
+}
+
 // Both app servers use newline-delimited JSON over stdio. Ask only for
 // account information and quota. The CLI owns its login and any token refresh.
 function requestQuota(cmd, fixedTime, provider, mistralKey) {
@@ -974,7 +1011,9 @@ function requestQuota(cmd, fixedTime, provider, mistralKey) {
     if (!child) return resolve(null);
     let reply;
     // A Vibe budget stands however the process ends: without it, the browser login's would replace it.
-    const stop = watchQuota(child, 15_000, ok => resolve(ok || vibe ? reply : null));
+    // Vibe's browser sign-in can spend 20 seconds renewing its token.
+    const browser = vibe && !mistralKey;
+    const stop = watchQuota(child, browser ? 22_000 : 15_000, ok => resolve(ok || vibe ? reply : null), browser ? 3000 : 0);
     const send = (method, params, id) => child.stdin.write(JSON.stringify({ ...(vibe && { jsonrpc: '2.0' }), method, params, id }) + '\n');
     const bytes = Buffer.alloc(256 * 1024);
     let offset = 0, size = 0, expected = 1;
@@ -1014,10 +1053,8 @@ function requestQuota(cmd, fixedTime, provider, mistralKey) {
           send('account/read', { sessionId }, ++expected);
         } else if (vibe) {
           const { budget, status } = msg.result.account ?? {};
-          const at = fixedTime ?? Date.now(), resets = Date.parse(budget?.resetAt), pct = budget?.usagePercentage;
-          const start = monthBefore(resets);
-          reply = Number.isFinite(pct) && pct >= 0 && resets > at && start <= at
-            ? { mistral: { at, month: { start, resets, pct: Math.min(100, pct) } } }
+          const mistral = vibeBudget(budget, fixedTime ?? Date.now());
+          reply = mistral ? { mistral }
             // Vibe also answers when the sign-in was rejected or the request failed.
             : mistralKey ? null
             : status === 'ready' ? { mistralSignedOut: false }
@@ -1068,7 +1105,7 @@ async function refreshQuota(provider, home, customHome, fixedTime) {
     const cmd = quotaCommand(provider === 'mistral' ? 'vibe-app-server' : 'codex', home, customHome);
     if (!cmd) return null;
     if (provider === 'mistral' && process.env.MISTRAL_API_KEY?.trim()) {
-      // An API key can authenticate without a monthly budget. Vibe binds the login at initialization.
+      // An API key can authenticate without a budget. Vibe binds the login at initialization.
       const quota = await requestQuota(cmd, fixedTime, provider, process.env.MISTRAL_API_KEY);
       if (quota) return quota;
     }
@@ -1640,6 +1677,11 @@ function keepAgy(file, transcripts, meta) {
 
 // ---------------------------------------------------------------- Mistral Vibe
 
+// Vibe ADR 0022. A plain log uses the same records as a journal. Only
+// the newline commits a record, so read these files without ripgrep.
+const vibeLog = file => path.basename(path.dirname(file)) === 'logs' &&
+  /^\d{16}-[0-9a-f]{32}\.jsonl$/.test(path.basename(file));
+
 // Under the state lock, after the journal scan. Keep the summary's total, never the
 // part of it still without a reply: that part shrinks when a reply is recovered.
 // `seen` is that total at each scan that found more, `[time, in, out, cr]`, for vibeUnseen():
@@ -1733,7 +1775,7 @@ function dockerCommand() {
 function dockerRun(args, timeout, onData) {
   return new Promise((resolve) => {
     let child;
-    try { const [cmd, ...first] = dockerCommand(); child = spawn(cmd, [...first, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) {
+    try { const [cmd, ...first] = dockerCommand(); child = spawn(cmd, [...first, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) {
       resolve({ code: null, out: Buffer.alloc(0), err: '', fail: e.code === 'ENOENT' ? 'absent' : String(e.message || e) });
       return;
     }
@@ -2331,13 +2373,15 @@ class Collector {
   }
 
   vibeLine(file, record) {
+    const folder = path.dirname(file);
+    if (path.basename(folder) !== 'journal' && !vibeLog(file)) return;
+    const dir = path.dirname(folder);
     // A result also appears as an action_result and in a cumulative snapshot.
     // Only the accepted core input has both the per-request usage and its time.
     const input = record.payload?.input;
     if (record.type === 'projection_delta') {
       const model = record.payload?.session_api?.agent_config?.completion?.model;
       if (typeof model !== 'string' || !Number.isSafeInteger(record.sequence)) return;
-      const dir = path.dirname(path.dirname(file));
       if (!this.mistralModels.has(dir)) this.mistralModels.set(dir, []);
       this.mistralModels.get(dir).push([record.sequence, model]);
       return;
@@ -2348,9 +2392,6 @@ class Collector {
     if (!Number.isSafeInteger(record.sequence) || !Number.isSafeInteger(ts) || ts <= 0 ||
         ![usage?.input_tokens, usage?.output_tokens, cached].every(n => Number.isSafeInteger(n) && n >= 0) ||
         cached > usage.input_tokens) return;
-    const journal = path.dirname(file);
-    if (path.basename(journal) !== 'journal') return;
-    const dir = path.dirname(journal);
     if (!this.mistral.has(dir)) this.mistral.set(dir, new Map());
     this.mistral.get(dir).set(record.sequence, { ts, in: usage.input_tokens - cached,
       out: usage.output_tokens, cr: cached, cw: 0 });
@@ -2377,11 +2418,13 @@ class Collector {
     const meta = readJson(path.join(dir, 'meta.json'));
     const project = entry?.metadata?.cwd ?? meta?.environment?.working_directory ?? meta?.repository_root;
     const model = meta?.config?.model_name ?? entry?.metadata?.active_model ?? meta?.config?.active_model;
+    const title = entry?.session?.title;
     const usage = entry?.session?.tokenUsage;
     const cached = usage?.cachedInputTokens ?? 0;
     const total = { ts: entry?.session?.createdAt, in: usage?.inputTokens - cached, out: usage?.outputTokens, cr: cached };
     return {
       id: path.basename(dir),
+      title: typeof title === 'string' ? title.trim().slice(0, 200) || null : null,
       project: typeof project === 'string' ? project : null,
       model: typeof model === 'string' ? model : null,
       sub: entry || meta ? Boolean(entry?.metadata?.parent_session_id ?? meta?.parent_session_id) : null,
@@ -3660,13 +3703,13 @@ function claudeReading(c, at) {
 // The other accounts' readings (claudeLimits()'s `others`) as subscription sources, like a local
 // quota file's: both views then group, link, hide and chart them as any source. Taken out of
 // `limits` with the history step's `obs`, for printing.
-function claudeSources(limits) {
+function claudeSources(limits, now) {
   const { others = [] } = limits ?? {};
   if (limits) {
     delete limits.obs;
     delete limits.others;
   }
-  const live = (w) => w && Number.isFinite(w.resets);
+  const live = (w) => w && Number.isFinite(w.resets) && w.resets > now;
   return others.filter((o) => live(o.week) || live(o.fiveHour)).map(({ acct, plan, at, week, fiveHour, weeks }) => ({
     v: 1, source: 'code', provider: 'claude', at, account: (plan ?? acct).slice(0, 12), acct, ...(plan && { plan }),
     ...(live(week) && { week }), ...(live(fiveHour) && { fiveHour }), weeks,
@@ -4833,7 +4876,7 @@ async function main(argv) {
   // The quota sources printed: the files', and Claude Code's of its other accounts.
   const printedQuotas = (claude) => {
     const { quotas = [], ...rest } = localQuotas();
-    const sources = claudeSources(claude);
+    const sources = claudeSources(claude, rest.quotasAt ?? now);
     if (!quotaDir || !sources.length) return localQuotas();
     const own = new Set(sources.map(quotaKey));
     return { ...rest, quotas: [...sources, ...quotas.filter((q) => !own.has(quotaKey(q)))] };
@@ -4903,17 +4946,20 @@ async function main(argv) {
       return rgScan(roots, needles, (file, line) => {
         if (file !== lastFile) { lastFile = file; lastSrc = owner(file); }
         if (lastSrc) col.line(lastSrc, file, line);
-      });
+      }, agent === 'mistral' ? '**/journal/*.jsonl' : '*.jsonl');
     };
     await Promise.all(Object.entries(NEEDLES).map(([agent, needles]) => run(agent, needles)));
-  } else {
-    await containers; // the scan below blocks: docker's timeouts would fire late, and wrongly
-    for (const s of sources) {
-      const needles = NEEDLES[s.agent].map((n) => Buffer.from(n));
-      for (const f of s.files) scanFile(f, needles, (line) => col.line(s, f, line));
+  }
+  // Finish Docker before the synchronous reads so its timers run on time.
+  const dk = await containers;
+  for (const s of sources) {
+    if (useRg && s.agent !== 'mistral') continue;
+    const needles = NEEDLES[s.agent].map(n => Buffer.from(n));
+    for (const file of s.files) {
+      const log = s.agent === 'mistral' && vibeLog(file);
+      if (!useRg || log) scanFile(file, needles, line => col.line(s, file, line), log);
     }
   }
-  const dk = await containers;
   for (const s of dk?.sources ?? []) {
     if (!on(s.agent)) continue;
     s.id = sources.length;

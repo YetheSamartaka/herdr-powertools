@@ -40,7 +40,7 @@ test('Vibe counts each accepted reply once and adds only the usage missing from 
   write('0000000000000007.jsonl', [reply]);
   fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ config: { model_name: 'demo-model' } }));
   fs.writeFileSync(path.join(dir, 'listing-summary.json'), JSON.stringify({ entry: {
-    metadata: { cwd: '/work/demo' }, session: { createdAt: now - 86400000,
+    metadata: { cwd: '/work/demo' }, session: { title: '  Review sample  ', createdAt: now - 86400000,
       tokenUsage: { inputTokens: 120, cachedInputTokens: 40, outputTokens: 20 } },
   } }));
   const doc = run();
@@ -48,16 +48,53 @@ test('Vibe counts each accepted reply once and adds only the usage missing from 
   const recent = doc.rows.find(r => r.n === 1), earlier = doc.rows.find(r => r.n === 0);
   assert.deepEqual([recent.in, recent.cr, recent.out], [50, 30, 12]);
   assert.deepEqual([earlier.in, earlier.cr, earlier.out], [30, 10, 8]);
+  assert.equal(doc.top[0].title, 'Review sample');
   assert.equal(doc.top[0].n, 1);
   assert.equal(doc.top[0].tok, 140);
   assert.equal(doc.recent[0].tok60, 92);
   const data = prepare([{ machine: null, doc }], now);
   const range = rangeView(data, 'week', null, now, []);
+  assert.equal(range.biggest[0].title, 'Review sample');
+  const summary = path.join(dir, 'listing-summary.json');
+  const saved = JSON.parse(fs.readFileSync(summary));
+  for (const title of [undefined, '  ', { text: 'private-title' }]) {
+    saved.entry.session.title = title;
+    fs.writeFileSync(summary, JSON.stringify(saved));
+    assert.equal(run().top[0].title, null);
+  }
   assert.equal(range.byAgent.mistral.T, 140);
   assert.equal(range.byAgent.mistral.cost, 0);
   assert.equal(recent.model, 'demo-model');
   assert.equal(recent.project, '/work/demo');
   assert.deepEqual(run(['--no-mistral']).rows, []);
+});
+
+test('Vibe logs preserve reply dates and count migrated journal entries once', t => {
+  const { home, run } = fixture(t);
+  const dir = path.join(home, '.vibe', 'logs', 'session', 'unified', 'demo');
+  for (const name of ['logs', 'journal']) fs.mkdirSync(path.join(dir, name), { recursive: true });
+  const reply = (sequence, time_unix_ms) => JSON.stringify({ type: 'core_input', sequence, payload: { input: {
+    determinism: { time_unix_ms }, command: { type: 'completion_succeeded',
+      result: { usage: { input_tokens: 10, cached_input_tokens: 3, output_tokens: 2 } } },
+  } } });
+  const first = reply(3, now - 86400000);
+  const log = path.join(dir, 'logs', '0000000000000001-' + 'a'.repeat(32) + '.jsonl');
+  const model = JSON.stringify({ type: 'projection_delta', sequence: 2,
+    payload: { session_api: { agent_config: { completion: { model: 'sample' } } } } });
+  fs.writeFileSync(path.join(dir, 'journal', 'old.jsonl'), first + '\n');
+  fs.writeFileSync(path.join(dir, 'logs', 'other.jsonl'), reply(7, now) + '\n');
+  fs.writeFileSync(log, [model, first, reply(4, now - 1000), reply(5, now)].join('\n'));
+  const scan = () => {
+    const doc = run();
+    assert.deepEqual(run(['--no-rg']).rows, doc.rows);
+    return doc;
+  };
+  const doc = scan();
+  assert.equal(doc.rows.length, 2);
+  assert.notEqual(doc.rows[0].d, doc.rows[1].d);
+  for (const r of doc.rows) assert.deepEqual([r.model, r.n, r.in, r.cr, r.out], ['sample', 1, 7, 3, 2]);
+  fs.appendFileSync(log, '\n');
+  assert.equal(scan().top[0].tok, 36);
 });
 
 test('rotating a Vibe journal keeps saved replies on their day and recovers only unseen tokens', t => {
@@ -238,7 +275,7 @@ test('Vibe replies keep the model they ran on when the session changes models', 
   assert.deepEqual(models(), expected);
 });
 
-test('Vibe reads only the monthly budget through an opt-in ephemeral session', t => {
+test('Vibe reads the month and optional week through one opt-in ephemeral session', t => {
   const { home, run } = fixture(t);
   const cli = path.join(home, 'fake vibe.mjs'), log = path.join(home, 'calls');
   fs.writeFileSync(cli, `
@@ -265,7 +302,7 @@ test('Vibe reads only the monthly budget through an opt-in ephemeral session', t
       }
       if (method === 'account/read') assert.equal(params.sessionId, 'private-session');
       const result = method === 'session/start' ? { state: { session: { id: 'private-session' } } }
-        : method === 'account/read' ? { account: { name: 'private-name', status, budget: reading.resetAt ? reading : null } } : {};
+        : method === 'account/read' ? { account: { name: 'private-name', status, budget: reading.resetAt || reading.windows ? reading : null } } : {};
       console.log(JSON.stringify({ jsonrpc, id, result }));
     }
     if (keyed) process.exitCode = keyExit;
@@ -286,6 +323,21 @@ test('Vibe reads only the monthly budget through an opt-in ephemeral session', t
   const poll = read([flag, '--limits']);
   assert.deepEqual(poll.calls, ['initialize', 'initialized', 'session/start', 'account/read']);
   const zero = { usagePercentage: 0, resetAt: new Date(resets).toISOString() };
+  const end = now + 2 * 86400000;
+  const week = { name: 'week', usagePercentage: 105, resetsAt: new Date(end).toISOString() };
+  const both = { ...zero, usagePercentage: 23, windows: [{ ...week, name: 'private-other' }, week] };
+  for (const args of [[flag], [flag, '--limits']]) {
+    const result = read(args, both);
+    assert.deepEqual(result.calls, poll.calls);
+    assert.deepEqual(result.doc.limits.mistral, { ...poll.doc.limits.mistral, week: { pct: 100, resets: end } });
+  }
+  assert.equal(read([flag], both, zero).doc.limits.mistral.week, undefined);
+  const onlyWeek = read([flag], { windows: [{ ...week, usagePercentage: 0 }] });
+  assert.deepEqual(onlyWeek.doc.limits.mistral, { at: now, week: { pct: 0, resets: end } });
+  for (const change of [{ name: 'other' }, { resetsAt: null }, { resetsAt: new Date(now).toISOString() },
+    { resetsAt: 'bad' }, { usagePercentage: -1 }, { usagePercentage: '5' }]) {
+    assert.deepEqual(read([flag], { ...both, windows: [null, { ...week, ...change }] }).doc.limits.mistral, poll.doc.limits.mistral);
+  }
   assert.deepEqual(read(['--limits'], undefined, zero).calls, []);
   const keyed = read([flag, '--limits'], undefined, zero);
   assert.equal(keyed.doc.limits.mistral.month.pct, 0);

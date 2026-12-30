@@ -2,10 +2,11 @@
 // What labels say, the groups and their order, the search, the text for an agent, and what is written to GitHub.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { app, data } from "../../../../docs/tests/issues-host.mjs";
+import { app, data, forge } from "../../../../docs/tests/issues-host.mjs";
 
 const { grouped, forAgent, search, sorted, classify, priorityOf, typeOf, areaOf, isBlockedLabel, priorityLabel, priorityLevels,
-  setPriority, editIssue, createLabel, addLabel, addListed, addPriority, removeLabel, listLabels, tidyBody } = data;
+  setPriority, editIssue, createLabel, addPriority, tidyBody } = data;
+const { addLabel, addListed, removeLabel, listLabels } = forge;
 
 test("priority labels in the spellings repositories use, from 0 (most urgent) to 3", () => {
   const priorities = {
@@ -226,11 +227,11 @@ test("an agent is started with the text as its last argument, after the flag som
 test("the mod writes nothing to GitHub but an issue's labels, title and body, and only through `gh api`", async () => {
   const { readFileSync } = await import("node:fs");
   const source = name => readFileSync(new URL(name, import.meta.url), "utf8");
-  const writes = [...source("data.js").matchAll(/"-X", "([A-Z]+)", `\$\{parts\(repo\)\.base\}([^`]*)`/g)].map(m => `${m[1]} ${m[2]}`);
+  const writes = [...source("hub.js").matchAll(/"-X", "([A-Z]+)", `\$\{parts\(repo\)\.base\}([^`]*)`/g)].map(m => `${m[1]} ${m[2]}`);
   assert.deepEqual(writes.sort(), ["DELETE /issues/${number}/labels/${encodeURIComponent(name)}", "PATCH /issues/${number}", "POST /issues/${number}/labels", "POST /labels"]);
-  assert.equal(source("data.js").match(/"-X"/g).length, 4, "no other write");
-  assert.doesNotMatch(source("data.js"), /mutation|--method|"issue", "/);
-  assert.doesNotMatch(source("main.js"), /"-X"|mutation|--method|exec\("gh"/);
+  assert.equal(source("hub.js").match(/"-X"/g).length, 4, "no other write");
+  assert.doesNotMatch(source("hub.js"), /mutation|--method|"issue", "/);
+  for (const name of ["data.js", "main.js", "menu.js"]) assert.doesNotMatch(source(name), /"-X"|mutation|--method|exec\("gh"/, name);
 });
 
 // A stand-in for `gh api` on `host`: the repository's labels, the issue's labels and its title and body
@@ -302,6 +303,41 @@ test("labels are read and written on the repository's own host, with names sent 
   assert.deepEqual(writes, ["POST repos/me/a/issues/7/labels labels[]=2048", "DELETE repos/me/a/issues/7/labels/a%2Fb"]);
   github({ fail: "HTTP 403: Resource not accessible by integration" });
   await assert.rejects(addLabel("me/a", 7, "bug", "/a", null), /Resource not accessible/);
+});
+
+test("GitHub label names with a dot or two as a whole path part never reach gh", async () => {
+  const calls = [];
+  app.exec = async (_, args) => { calls.push(args); return { code: 0, stdout: "" }; };
+  for (const name of ["", ".", "..", "./x", "x/..", "a/./b", "a\\..\\b", "a/..\\b"]) {
+    for (const change of [addListed, removeLabel, addLabel]) {
+      await assert.rejects(change("git.example.com/me/a", 7, name, "/a", null), /on GitHub/);
+    }
+    await assert.rejects(createLabel("me/a", { name }, "/a", null), /on GitHub/);
+  }
+  assert.deepEqual(calls, []);
+
+  const labels = ["v1.0", "a/b", ".github", "a/...", "a..b"];
+  const writes = github({ labels });
+  for (const name of labels) {
+    await addListed("me/a", 7, name, "/a", null);
+    await removeLabel("me/a", 7, name, "/a", null);
+    assert.deepEqual(writes.splice(0), [`POST repos/me/a/issues/7/labels labels[]=${name}`, `DELETE repos/me/a/issues/7/labels/${encodeURIComponent(name)}`]);
+  }
+});
+
+test("GitHub checks every priority before it creates, adds or removes any label", async () => {
+  const has = ["P2", "P1/../old"];
+  const writes = github({ labels: ["P0", ...has], has });
+  await assert.rejects(setPriority("me/a", 7, 0, false, "/a", null), /on GitHub/);
+  await assert.rejects(setPriority("me/a", 7, null, false, "/a", null), /on GitHub/);
+  await assert.rejects(addPriority("me/a", 7, "P0", "/a", null), /on GitHub/);
+  assert.deepEqual(writes, []);
+  const stale = github({ labels: ["bug"], has });
+  await assert.rejects(setPriority("me/a", 7, 0, true, "/a", null), /on GitHub/);
+  assert.deepEqual(stale, []);
+  const other = github({ labels: ["P0", "."], has: ["."] });
+  await setPriority("me/a", 7, 0, false, "/a", null);
+  assert.deepEqual(other, ["POST repos/me/a/issues/7/labels labels[]=P0"]);
 });
 
 test("a label from the list is added only while the repository still has it, so GitHub never makes one", async () => {

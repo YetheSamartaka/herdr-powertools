@@ -125,7 +125,7 @@ function snapshotLimits(s) {
     if (s.acct.claudePlan) claude.plan = s.acct.claudePlan;
   }
   return { at: s.at, agents: s.agents, scanAt: s.scanAt, cacheAt: s.cacheAt, claude, codex: snapshotCodex(s),
-    ...(s.codexLogin !== undefined && { codexLogin: s.codexLogin }),
+    ...(s.codexLogin !== undefined && { codexLogin: s.codexLogin, codexLoginAt: s.codexLoginAt }),
     copilot: snapshotMonth(s.weeks.copilot), mistral: snapshotMonth(s.weeks.mistral), agy: snapshotAgy(s.weeks.agy), quotas, quotasAt: s.quotasAt, online: s.online ?? [] };
 }
 
@@ -352,13 +352,11 @@ export default class Glance {
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
         !on("codex") ? null : checkCodex ? Promise.all([tail, step]).then(([file, d]) => {
-          if (d) this.codexLoginAcct = typeof d.codexLogin?.acct === "string" ? d.codexLogin.acct : null;
           return this.readCodex(id, file, d?.codexLogin);
         }) : this.codex,
         checkAgy ? this.readAgy() : this.agy,
       ]);
       if (!usageOn()) return this.stop();
-      if (doc && on("codex")) this.codexLoginAcct = typeof doc.codexLogin?.acct === "string" ? doc.codexLogin.acct : null;
       if (this.syncDashboard(Date.now())) cx.notify();
       // A dashboard collection or a manual refresh can finish while a poll is in flight.
       if (id !== this.pollId) return;

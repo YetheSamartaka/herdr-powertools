@@ -69,15 +69,15 @@ export const codexAccountRow = (id) => id === "codex" || (typeof id === "string"
 
 // Codex's other short windows count too (`shorts` of the poll, `primary` and `secondary` of a
 // collection): they are drawn in its row.
-const hasReading = r => [r, r?.week, r?.fiveHour, r?.primary, r?.secondary, ...(r?.shorts ?? [])].some(w => w?.pct != null);
+export const hasReading = r => [r, r?.week, r?.fiveHour, r?.primary, r?.secondary, ...(r?.shorts ?? [])].some(w => w?.pct != null);
 
 // An absent or empty native Codex reading takes the local login as an identity-only stand-in so
-// the signed-in saved account joins the built-in Codex row. An existing anonymous reading keeps
-// no account identity: a reading is never named for another account without proven provenance.
+// the signed-in saved account joins the built-in Codex row. One that names its account keeps it, with
+// the history that comes along, and an existing anonymous reading stays anonymous: a reading is
+// never named for another account.
 export function withCodexLogin(codex, loginAcct) {
   if (typeof loginAcct !== "string" || !loginAcct) return codex;
-  if (!codex || !hasReading(codex)) return { ...codex, acct: loginAcct };
-  return codex;
+  return hasAcct(codex) || hasReading(codex) ? codex : { ...codex, acct: loginAcct };
 }
 
 // File source slugs are lower case. Keep CLI identities outside that namespace.
@@ -605,7 +605,7 @@ export function settingsSources(shared) {
   for (const id of ["claude", "codex"]) if (poll[id] && poll[id + "At"] >= collectedAt(limits, id)) limits[id] = poll[id];
   // Local Codex login identity stays separate from the displayed quota reading's account
   // (which may belong to a connected machine).
-  if (poll.codexLoginAt != null && poll.codexLoginAt >= collectedAt(limits, "codex")) {
+  if (poll.codexLoginAt != null && poll.codexLoginAt >= (limits.codexLoginAt ?? collectedAt(limits, "codex"))) {
     limits.codexLogin = poll.codexLogin ?? null;
   }
   const scanAt = limits.scanAt ?? limits.at ?? 0;

@@ -51,7 +51,7 @@ import { collectorPath, runLocal, runLocalScript } from "./local-run.js";
 import { prepareRemote, runRemote } from "./remote-run.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, rulesSig, seen as seenList } from "./model-rules.js";
 import { AGENTS as AGENT_LIST, AGENT_IDS, QUOTA_AGENT_IDS, agentOf, agentsOn, COLLECT_DEVCONTAINERS, onlineSupport } from "./usage-agents.js";
-import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin } from "./subscriptions.js";
+import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin } from "./subscriptions.js";
 import { simpleMode, modeRevision } from "./usage-mode.js";
 import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
@@ -877,7 +877,8 @@ export default class Usage extends View {
       // The built-in rows' account digests, for the widget and for Codex's online readings to merge by.
       acct: { claude: data.claude?.acct, codex: acct, ...(data.claude?.plan && { claudePlan: data.claude.plan }) },
       // Local Codex login digest stays separate from the selected quota reading's account (which may be remote).
-      codexLogin: localCodexLogin,
+      // `codexLoginAt`: when this computer was read, which can be long before a slow machine ends the collection.
+      codexLogin: localCodexLogin, codexLoginAt: docs[0].doc.at ?? t0,
       codex: lx ? { at: lx.at, plan: lx.plan ?? null, primary: lx.primary ?? null, secondary: lx.secondary ?? null } : null,
       ...(codexRows && { codexRows }),
       ranges, year, projects, machines: status,
@@ -1334,7 +1335,7 @@ export default class Usage extends View {
   localCodexLogin() {
     let bestAt = -1, bestAcct = null;
     if (this.snap && this.snap.codexLogin !== undefined) {
-      bestAt = this.snap.at ?? 0;
+      bestAt = this.snap.codexLoginAt ?? this.snap.at ?? 0;
       bestAcct = typeof this.snap.codexLogin === "string" && this.snap.codexLogin ? this.snap.codexLogin : null;
     }
     const poll = shared(POLL_SOURCES);
@@ -1355,6 +1356,9 @@ export default class Usage extends View {
       if (typeof this.snap?.acct?.codex === "string" && this.snap.acct.codex) return this.snap.acct.codex;
       const fromWeek = this.reading().weeks.codex?.acct;
       if (typeof fromWeek === "string" && fromWeek) return fromWeek;
+      // A reading of an unknown account stays unnamed.
+      const { codex, weeks } = this.snap ?? {};
+      if (hasReading({ week: weeks?.codex, primary: codex?.primary, secondary: codex?.secondary })) return null;
       const saved = (this.snap?.quotas ?? []).filter((item) => item?.provider === "codex" && typeof item.acct === "string" && item.acct);
       const local = this.localCodexLogin();
       if (local && saved.some((item) => item.acct === local)) return local;

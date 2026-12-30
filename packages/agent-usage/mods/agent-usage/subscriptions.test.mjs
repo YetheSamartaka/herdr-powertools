@@ -2035,6 +2035,9 @@ test("withCodexLogin seeds absent readings but never stamps an existing anonymou
   assert.deepEqual(subscriptions.withCodexLogin(null, loginA), { acct: loginA });
   const merged = subscriptions.pollReadings(null, subscriptions.withCodexLogin(null, loginA), now, null, null, [savedA], {}, []);
   assert.deepEqual(merged.map(r => [r.id, r.week.pct]), [["codex", 10]]);
+  // One without a current percentage keeps its own account, and the past weeks that are that account's.
+  const past = { acct: acct(2), weeks: [{ pct: 90, resets: now - HOUR_MS }], primary: null, secondary: null };
+  assert.equal(subscriptions.withCodexLogin(past, loginA), past);
   // Existing anonymous reading (e.g. mixed-provenance windows from readCodex): stays anonymous!
   const anon = { week: weekAnon, shorts: [{ pct: 10, resets: now + HOUR_MS, windowMs: 5 * HOUR_MS }] };
   assert.equal(subscriptions.withCodexLogin(anon, loginA).acct, undefined);
@@ -2102,6 +2105,17 @@ test("Settings separates local codexLogin from remote quota acct, honors Hide em
   const pSingle = makePanel(singleState);
   pSingle.draw();
   assert.equal(pSingle.labels.get("switch-codex"), "Use this account");
+
+  // A reading of an unknown account is not said to be the login's.
+  const pUnknown = makePanel({ "agent-usage.limits": { at: now, codex: { at: now, week: { pct: 80, resets }, shorts: [] }, codexLogin: acctA, quotas: [qA, qB] } });
+  pUnknown.draw();
+  assert.equal(pUnknown.labels.has("switch-codex"), false);
+  assert.equal(pUnknown.labels.get("switch-" + quotaId(qA)), "Signed in");
+
+  // A collection that read the login before a switch and ended after it doesn't undo the switch.
+  const late = { "agent-usage.limits": { at: now, codexLogin: acctA, codexLoginAt: now - 60_000, quotas: [qA, qB] },
+    [subscriptions.POLL_SOURCES]: { codexLogin: acctB, codexLoginAt: now - 30_000 } };
+  assert.equal(subscriptions.settingsSources(key => late[key]).codexLogin, acctB);
 });
 
 test("dashboard Hide names immediately masks saved Codex account labels and switch keeps readings separate from local login", async () => {
@@ -2155,5 +2169,17 @@ test("dashboard Hide names immediately masks saved Codex account labels and swit
   assert.equal(mod.snap.acct.codex, acctA);
   assert.equal(mod.localCodexLogin(), acctB);
   assert.equal(mod.signedInCodex(quotaId(qB)), true);
+  assert.equal(mod.signedInCodex("codex"), false);
+
+  // A snapshot saved after the switch, with the login read before it, doesn't undo the switch.
+  const switched = mod.switchedCodex.at;
+  mod.snap = { ...mod.snap, at: switched + 60_000, codexLogin: acctA, codexLoginAt: switched - 1000 };
+  assert.equal(mod.localCodexLogin(), acctB);
+  mod.snap = { ...mod.snap, codexLoginAt: switched + 1000 };
+  assert.equal(mod.localCodexLogin(), acctA);
+
+  // A reading of an unknown account is not named for the login or a saved account.
+  mod.snap = { ...mod.snap, acct: { ...mod.snap.acct, codex: undefined } };
+  assert.equal(mod.codexRowAcct("codex"), null);
   assert.equal(mod.signedInCodex("codex"), false);
 });

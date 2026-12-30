@@ -879,6 +879,28 @@ test("a successful signed-out limits poll clears cached codexLoginAcct while col
   assert.deepEqual(mod.render(cx).map(r => r.agent), [quotaId(qA), quotaId(qB)]);
 });
 
+test("a cancelled poll that ends late leaves the login a newer poll found", async () => {
+  const now = Date.now(), acctA = "a".repeat(64), acctB = "b".repeat(64);
+  const answer = (at, acct) => ({ code: 0, stdout: JSON.stringify({ at, quotasAt: at, quotas: [], limits: {}, codexLogin: { acct, since: null } }) });
+  const waiting = [];
+  const state = { "agent-usage.claude": false, "agent-usage.copilot": false, [OMP_QUOTAS]: false };
+  const { mod, cx } = widget(state, { exec: () => new Promise((resolve) => waiting.push(resolve)), sh: async () => ({ code: 0, stdout: "" }), codexLast, codexPick, sampledCodexWeek });
+  const asked = async (n) => { for (let i = 0; i < 50 && waiting.length < n; i++) await new Promise((resolve) => setImmediate(resolve)); assert.equal(waiting.length, n); };
+  const first = mod.look(cx, true, true);
+  await asked(1);
+  mod.pollId++; // As stop() and a switch do.
+  mod.inFlight = null;
+  mod.refreshing = null;
+  const second = mod.look(cx, true, true);
+  await asked(2);
+  waiting[1](answer(now, acctB));
+  await second;
+  assert.equal(mod.codexLoginAcct, acctB);
+  waiting[0](answer(now - 1000, acctA));
+  await first;
+  assert.equal(mod.codexLoginAcct, acctB);
+});
+
 test("rail shows only urgent percentage while tooltip keeps both window figures, and narrow rows stay within width", () => {
   const now = Date.now(), resets = now + WEEK_MS;
   const rows = [

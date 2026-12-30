@@ -1,7 +1,7 @@
 import { h_flex, v_flex, InputState } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, home, run, settings, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, OMP_QUOTAS, OMP_QUOTA_NETWORK, ACCOUNT_NAMES, agentOn, agentOf } from "./usage-agents.js";
-import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin } from "./subscriptions.js";
+import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, hasReading } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import * as C from "./controls.js";
 import { button, caption, input, pathRow, row, section, toggle } from "./settings-ui.js";
@@ -250,7 +250,8 @@ export function subscriptionSettings(view, t, cx) {
       .map(([, q]) => q.acct);
     const all = new Set([...(fromNative ? [fromNative] : []), ...fromSources]);
     if (all.size === 1) return [...all][0];
-    return fromNative ?? loginAcct();
+    // A reading of an unknown account stays unnamed.
+    return fromNative ?? (hasReading(value("codex")) ? null : loginAcct());
   };
   const switchChoice = (id, q) => {
     if (!codexAccountRow(id) || typeof q?.acct !== "string" || !q.acct) return null;

@@ -1,29 +1,23 @@
 // Switch the local Codex login to a saved personal or work account.
 // The VS Code Codex Accounts Manager keeps quota summaries in its index and the
 // matching sign-in in the AiDeck mirror. This script reads that sign-in only to
-// write ~/.codex/auth.json (and sync macOS keychain when Codex uses it). It
-// prints { ok } or { ok: false, error } and never prints tokens, emails, or
-// account ids.
+// write ~/.codex/auth.json. A sign-in it replaces is kept beside that file when
+// nothing else holds it. With Codex set to another store than that file it
+// changes nothing. It prints { ok } or { ok: false, error } and never prints
+// tokens, emails, or account ids.
 //
 //   node codex-switch.mjs --acct <digest> [--home <dir>]
 
-import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-const execFileAsync = promisify(execFile);
 const DIGEST = /^[0-9a-f]{64}$/;
 const SAFE_ID = /^[A-Za-z0-9._-]{1,80}$/;
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
-// `security -i` reads a line into a 4096-byte buffer and stores what fits of a longer one.
-const SECURITY_LINE_BYTES = 4094;
-const KEYCHAIN_TOO_LONG = "This sign-in is too long for the macOS keychain tool. Switch it in Codex Accounts Manager instead.";
-
 export const accountDigest = (id) => createHash("sha256").update(`agent-usage-account:codex:${id}`).digest("hex");
 
 function arg(argv, name) {
@@ -41,25 +35,23 @@ function rejectUnknownArgs(argv) {
   }
 }
 
-function readText(file, maxBytes = 8_000_000) {
+// { text }, { absent: true } when there is no such file, or { failed: true } for one that can't be read.
+function readFile(file, { follow = false, maxBytes = 8_000_000 } = {}) {
   try {
-    const st = fs.lstatSync(file);
-    if (!st.isFile() || st.size > maxBytes) return null;
-    return fs.readFileSync(file, "utf8");
-  } catch {
-    return null;
+    const st = follow ? fs.statSync(file) : fs.lstatSync(file);
+    if (!st.isFile() || st.size > maxBytes) return { failed: true };
+    return { text: fs.readFileSync(file, "utf8"), at: st.mtimeMs };
+  } catch (error) {
+    // A link to nothing is not an absent file.
+    if (error?.code !== "ENOENT" || (follow && fs.lstatSync(file, { throwIfNoEntry: false }))) return { failed: true };
+    return { absent: true };
   }
 }
 
-function readJson(file) {
-  const raw = readText(file);
-  if (raw === null) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
+const parse = (text) => {
+  try { return JSON.parse(text); } catch { return null; }
+};
+const readJson = (file) => parse(readFile(file).text ?? "");
 
 function vscodeIndex(home, customHome, platform = process.platform) {
   if (platform === "win32") {
@@ -97,91 +89,26 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 
-// Parse top-level `cli_auth_credentials_store` from ~/.codex/config.toml.
+// The top-level `cli_auth_credentials_store` of a config.toml, or null when it has none.
 export function parseCredentialsStore(tomlText) {
-  if (typeof tomlText !== "string") return null;
   for (const rawLine of tomlText.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    if (trimmed.startsWith("[")) break; // Top-level keys precede table headers.
-    const match = /^cli_auth_credentials_store\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(trimmed);
-    if (match) {
-      const value = (match[1] ?? match[2] ?? "").trim().toLowerCase();
-      if (value === "file" || value === "keyring" || value === "auto") return value;
-    }
+    const line = rawLine.trim();
+    if (line.startsWith("[")) break; // Top-level keys precede table headers.
+    const match = /^cli_auth_credentials_store\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
+    if (match) return (match[1] ?? match[2]).trim().toLowerCase();
   }
   return null;
 }
 
-export function codexKeychainAccount(home) {
-  const codexHome = path.join(home, ".codex");
-  let resolved = codexHome;
-  try { resolved = fs.realpathSync(codexHome); } catch {}
-  return `cli|${createHash("sha256").update(resolved).digest("hex").slice(0, 16)}`;
-}
-
-// Escape a value for a double-quoted argument in `security -i` stdin mode.
-// Single-line JSON guarantees no raw line breaks that would terminate the command early.
-export function formatSecurityAddCommand(account, authObject) {
-  const esc = (value) => String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  const compact = typeof authObject === "string" ? JSON.stringify(JSON.parse(authObject)) : JSON.stringify(authObject);
-  return `add-generic-password -U -s "Codex Auth" -a "${esc(account)}" -w "${esc(compact)}"\n`;
-}
-
-async function defaultSecurityProbe(account) {
-  try {
-    await execFileAsync("security", ["find-generic-password", "-s", "Codex Auth", "-a", account], { timeout: 5000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function defaultSecurityInteractive(command) {
-  return new Promise((resolve, reject) => {
-    const child = spawn("security", ["-i"], { stdio: ["pipe", "pipe", "pipe"] });
-    let stderr = "";
-    let settled = false;
-    const done = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(value);
-    };
-    const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
-      done(reject, new Error("keychain timeout"));
-    }, 10_000);
-    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-    child.on("error", (err) => done(reject, err));
-    child.on("close", (code) => {
-      // `security -i` can exit 0 on EOF even when an interactive command fails,
-      // reporting the error on stderr.
-      if (code !== 0 || stderr.trim()) return done(reject, new Error("keychain command failed"));
-      done(resolve);
-    });
-    child.stdin.on("error", () => {});
-    child.stdin.end(command);
-  });
-}
-
-// Codex keeps its login in auth.json unless `cli_auth_credentials_store` says otherwise. "auto"
-// reads the keychain first, so it only matters there while an entry exists.
-export async function detectKeychainUse(home, { platform = process.platform, probe = defaultSecurityProbe } = {}) {
-  if (platform !== "darwin") return false;
-  const configText = readText(path.join(home, ".codex", "config.toml"), 1_000_000);
-  const store = parseCredentialsStore(configText);
-  if (store === "keyring") return true;
-  return store === "auto" && Boolean(await probe(codexKeychainAccount(home)));
-}
-
-export const fitsKeychain = (home, authObject) =>
-  Buffer.byteLength(formatSecurityAddCommand(codexKeychainAccount(home), authObject)) - 1 <= SECURITY_LINE_BYTES;
-
-export async function syncCodexKeychain(home, authObject, { platform = process.platform, runInteractive = defaultSecurityInteractive } = {}) {
-  if (platform !== "darwin") return;
-  const command = formatSecurityAddCommand(codexKeychainAccount(home), authObject);
-  await runInteractive(command);
+// Codex keeps its login in auth.json by default. Set to "keyring" or "auto" it reads the system's
+// credential store first and removes auth.json, so a switch there would change nothing, or replace a
+// sign-in this script can't keep.
+function storeError(codexDir) {
+  const config = readFile(path.join(codexDir, "config.toml"), { follow: true, maxBytes: 1_000_000 });
+  if (config.failed) return "Could not read Codex's config.toml.";
+  const store = config.absent ? null : parseCredentialsStore(config.text);
+  return store === null || store === "file" ? null
+    : "Codex is not set to keep its login in auth.json. Sign in with Codex itself to change accounts.";
 }
 
 async function withSwitchLock(dir, fn) {
@@ -209,125 +136,88 @@ async function withSwitchLock(dir, fn) {
   }
 }
 
-function hasMirrorForAccount(index, mirrorDir, digest) {
-  const accounts = Array.isArray(index?.accounts) ? index.accounts : [];
-  for (const item of accounts) {
-    if (typeof item?.accountId !== "string" || !item.accountId || accountDigest(item.accountId) !== digest) continue;
-    if (typeof item.id !== "string" || !SAFE_ID.test(item.id)) continue;
-    const mirror = readJson(path.join(mirrorDir, `${item.id}.json`));
-    const tokens = tokensOf(mirror);
-    if (tokens && accountDigest(tokens.accountId) === digest) return true;
+const sameTokens = (a, b) => Boolean(a && b) && ["id", "access", "refresh", "accountId"].every((key) => a[key] === b[key]);
+
+// When a sign-in's tokens were made: its access token says, else the file's own time.
+function issuedAt(tokens, fileAt) {
+  const claims = parse(Buffer.from(tokens.access.split(".")[1] ?? "", "base64url").toString("utf8"));
+  return Number.isFinite(claims?.iat) ? claims.iat * 1000 : fileAt;
+}
+
+// The sign-ins held for an account: the one kept here at a switch away from it, then the mirror's.
+function heldSignIns(digest, codexDir, index, mirrorDir) {
+  const ids = (Array.isArray(index?.accounts) ? index.accounts : []).filter((item) => typeof item?.accountId === "string"
+    && item.accountId && accountDigest(item.accountId) === digest && typeof item.id === "string" && SAFE_ID.test(item.id)).map((item) => item.id);
+  return [savedPath(codexDir, digest), ...ids.map((id) => path.join(mirrorDir, `${id}.json`))].map((file) => {
+    const { text, at } = readFile(file);
+    const tokens = tokensOf(parse(text ?? ""));
+    return tokens && accountDigest(tokens.accountId) === digest ? { tokens, at: issuedAt(tokens, at) } : null;
+  }).filter(Boolean);
+}
+
+const savedPath = (codexDir, digest) => path.join(codexDir, `auth.saved-${digest.slice(0, 16)}.json`);
+const hasApiKey = (doc) => typeof doc?.OPENAI_API_KEY === "string" && doc.OPENAI_API_KEY.trim() !== "";
+
+// Codex renews its tokens, so the mirror can hold older ones than auth.json. An account's sign-in has
+// one file, used at the switch back. An API key or an unknown format gets a backup of its own.
+function keepSignIn(codexDir, text, index, mirrorDir) {
+  if (!text?.trim()) return;
+  const doc = parse(text), tokens = hasApiKey(doc) ? null : tokensOf(doc);
+  if (tokens) {
+    const digest = accountDigest(tokens.accountId);
+    if (heldSignIns(digest, codexDir, index, mirrorDir).some((held) => sameTokens(held.tokens, tokens))) return;
+    writeAtomic(savedPath(codexDir, digest), text);
+    return;
   }
-  return false;
-}
-
-function backupUnsavedAuth(authPath, rawCurrent, current, index, mirrorDir) {
-  if (rawCurrent === null || !rawCurrent.trim()) return null;
-  const hasApiKey = typeof current?.OPENAI_API_KEY === "string" && current.OPENAI_API_KEY.trim().length > 0;
-  const currentTokens = tokensOf(current);
-  const currentDigest = currentTokens ? accountDigest(currentTokens.accountId) : null;
-  if (!hasApiKey && currentDigest && hasMirrorForAccount(index, mirrorDir, currentDigest)) return null;
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const backupPath = path.join(path.dirname(authPath), `auth.backup-${stamp}-${randomBytes(4).toString("hex")}.json`);
-  fs.mkdirSync(path.dirname(backupPath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(backupPath, rawCurrent, { flag: "wx", mode: 0o600 });
-  return backupPath;
+  writeAtomic(path.join(codexDir, `auth.backup-${stamp}-${randomBytes(4).toString("hex")}.json`), text);
 }
 
-export async function switchCodexAccount(digest, {
-  home,
-  customHome = false,
-  platform = process.platform,
-  probe = defaultSecurityProbe,
-  runInteractive = defaultSecurityInteractive,
-} = {}) {
+export async function switchCodexAccount(digest, { home = os.homedir(), customHome = false } = {}) {
   if (!DIGEST.test(digest ?? "")) return { ok: false, error: "That Codex account is not saved." };
-  const resolvedHome = home || os.homedir();
-  const codexDir = path.join(resolvedHome, ".codex");
-  return withSwitchLock(codexDir, async () => {
-    const indexPath = vscodeIndex(resolvedHome, customHome, platform);
+  const codexDir = path.join(home, ".codex");
+  return withSwitchLock(codexDir, () => {
+    const indexPath = vscodeIndex(home, customHome);
     const index = readJson(indexPath);
     const account = (Array.isArray(index?.accounts) ? index.accounts : []).find((item) =>
       typeof item?.accountId === "string" && item.accountId && accountDigest(item.accountId) === digest);
     if (!account || typeof account.id !== "string" || !SAFE_ID.test(account.id)) {
       return { ok: false, error: "That Codex account is not saved." };
     }
-    const mirrorDir = path.join(aideckRoot(resolvedHome, customHome), "accounts", "codex", "accounts");
-    const mirror = readJson(path.join(mirrorDir, `${account.id}.json`));
-    const tokens = tokensOf(mirror);
-    if (!tokens || accountDigest(tokens.accountId) !== digest) {
-      return { ok: false, error: "No saved sign-in for that account. Switch it once in Codex Accounts Manager, then try again." };
-    }
+    const wrongStore = storeError(codexDir);
+    if (wrongStore) return { ok: false, error: wrongStore };
+    const accountsRoot = path.join(aideckRoot(home, customHome), "accounts", "codex");
+    const mirrorDir = path.join(accountsRoot, "accounts");
     const authPath = path.join(codexDir, "auth.json");
-    const rawCurrent = readText(authPath);
-    let current = null;
-    if (rawCurrent !== null) {
-      try { current = JSON.parse(rawCurrent); } catch { current = null; }
-    }
-    const usesKeychain = await detectKeychainUse(resolvedHome, { platform, probe });
-    const syncIndexAndCurrent = () => {
-      if (index && Array.isArray(index.accounts) && index.currentAccountId !== account.id) {
-        index.currentAccountId = account.id;
-        for (const item of index.accounts) if (item && typeof item === "object") item.isActive = item.id === account.id;
-        try { writeAtomic(indexPath, JSON.stringify(index, null, 2)); } catch {}
-      }
-      const currentPath = path.join(aideckRoot(resolvedHome, customHome), "accounts", "codex", "current.json");
-      if (fs.existsSync(path.dirname(currentPath))) {
-        try { writeAtomic(currentPath, JSON.stringify({ id: account.id, updated_at: Date.now() }, null, 2)); } catch {}
-      }
-    };
+    // Not a link either: the rename below would replace the link, not the file it names.
+    const signIn = readFile(authPath);
+    if (signIn.failed) return { ok: false, error: "Could not read the current Codex sign-in, so it was left alone." };
+    const current = parse(signIn.text ?? "");
     const currentId = current?.tokens?.account_id;
-    const hasApiKey = typeof current?.OPENAI_API_KEY === "string" && current.OPENAI_API_KEY.trim().length > 0;
-    if (!hasApiKey && typeof currentId === "string" && currentId && accountDigest(currentId) === digest) {
-      if (usesKeychain) {
-        const currentTokens = tokensOf(current);
-        const payload = currentTokens ? current : {
-          OPENAI_API_KEY: null,
-          tokens: {
-            id_token: tokens.id,
-            access_token: tokens.access,
-            refresh_token: tokens.refresh,
-            account_id: tokens.accountId,
-          },
-          last_refresh: new Date().toISOString(),
-        };
-        if (!fitsKeychain(resolvedHome, payload)) return { ok: false, error: KEYCHAIN_TOO_LONG };
-        try {
-          await syncCodexKeychain(resolvedHome, payload, { platform, runInteractive });
-        } catch {
-          return { ok: false, error: "Could not update the Codex keychain entry." };
-        }
-        syncIndexAndCurrent();
-      }
+    if (!hasApiKey(current) && typeof currentId === "string" && currentId && accountDigest(currentId) === digest) {
       return { ok: true, already: true };
     }
-    const auth = {
-      OPENAI_API_KEY: null,
-      tokens: {
-        id_token: tokens.id,
-        access_token: tokens.access,
-        refresh_token: tokens.refresh,
-        account_id: tokens.accountId,
-      },
-      last_refresh: new Date().toISOString(),
-    };
-    // Checked before anything is written, so both stores keep the account they have.
-    if (usesKeychain && !fitsKeychain(resolvedHome, auth)) return { ok: false, error: KEYCHAIN_TOO_LONG };
+    const held = heldSignIns(digest, codexDir, index, mirrorDir);
+    if (!held.length) {
+      return { ok: false, error: "No saved sign-in for that account. Switch it once in Codex Accounts Manager, then try again." };
+    }
+    const { tokens } = held.reduce((best, next) => next.at > best.at ? next : best);
     try {
-      backupUnsavedAuth(authPath, rawCurrent, current, index, mirrorDir);
+      keepSignIn(codexDir, signIn.text, index, mirrorDir);
     } catch {
       return { ok: false, error: "Could not back up the current Codex sign-in before switching." };
     }
-    const text = JSON.stringify(auth, null, 2);
-    writeAtomic(authPath, text);
-    if (usesKeychain) {
-      try {
-        await syncCodexKeychain(resolvedHome, auth, { platform, runInteractive });
-      } catch {
-        return { ok: false, error: "Could not update the Codex keychain entry." };
-      }
+    writeAtomic(authPath, JSON.stringify({
+      OPENAI_API_KEY: null,
+      tokens: { id_token: tokens.id, access_token: tokens.access, refresh_token: tokens.refresh, account_id: tokens.accountId },
+      last_refresh: new Date().toISOString(),
+    }, null, 2));
+    index.currentAccountId = account.id;
+    for (const item of index.accounts) if (item && typeof item === "object") item.isActive = item.id === account.id;
+    try { writeAtomic(indexPath, JSON.stringify(index, null, 2)); } catch {}
+    if (fs.existsSync(accountsRoot)) {
+      try { writeAtomic(path.join(accountsRoot, "current.json"), JSON.stringify({ id: account.id, updated_at: Date.now() }, null, 2)); } catch {}
     }
-    syncIndexAndCurrent();
     return { ok: true };
   });
 }

@@ -104,6 +104,7 @@ test("an unknown digest does not switch Codex", (t) => {
 test("parseCredentialsStore reads top-level cli_auth_credentials_store and ignores sections/comments", () => {
   assert.equal(parseCredentialsStore('cli_auth_credentials_store = "keyring" # macOS\n'), "keyring");
   assert.equal(parseCredentialsStore("cli_auth_credentials_store = 'file'\n"), "file");
+  assert.equal(parseCredentialsStore('"cli_auth_credentials_store" = "keyring"\n'), "keyring");
   assert.equal(parseCredentialsStore('# cli_auth_credentials_store = "keyring"\n[profiles.work]\ncli_auth_credentials_store = "keyring"\n'), null);
 });
 
@@ -128,6 +129,29 @@ test("a login kept outside auth.json is refused on every platform and nothing ch
   fs.rmdirSync(config);
   fs.writeFileSync(config, 'cli_auth_credentials_store = "file"\n');
   assert.deepEqual(await to(), { ok: true });
+});
+
+test("a Codex that uses another folder is refused, and one that names the usual folder is switched", async (t) => {
+  const { home } = fixture(t);
+  const codexDir = path.join(home, ".codex"), authPath = path.join(codexDir, "auth.json");
+  const before = fs.readFileSync(authPath, "utf8");
+  const to = (codexHome) => switchCodexAccount(digest("acct-work"), { home, customHome: true, codexHome });
+  assert.match((await to(path.join(home, "elsewhere"))).error, /CODEX_HOME/);
+  assert.equal(fs.readFileSync(authPath, "utf8"), before);
+  assert.deepEqual(await to(codexDir + path.sep), { ok: true });
+});
+
+test("a write that fails leaves no copy of the sign-in behind", async (t) => {
+  const { home } = fixture(t);
+  const codexDir = path.join(home, ".codex"), authPath = path.join(codexDir, "auth.json");
+  // Tokens nothing else holds, and a folder in the place of the file that would keep them.
+  const renewed = JSON.stringify({ tokens: { id_token: "id", access_token: "renewed", refresh_token: "refresh", account_id: "acct-personal" } });
+  fs.writeFileSync(authPath, renewed);
+  const saved = `auth.saved-${digest("acct-personal").slice(0, 16)}.json`;
+  fs.mkdirSync(path.join(codexDir, saved, "in-the-way"), { recursive: true });
+  assert.match((await switchCodexAccount(digest("acct-work"), { home, customHome: true })).error, /back up/);
+  assert.equal(fs.readFileSync(authPath, "utf8"), renewed);
+  assert.deepEqual(fs.readdirSync(codexDir).sort(), ["auth.json", saved]);
 });
 
 test("a linked config is followed, and a linked or unreadable sign-in is left alone", async (t) => {

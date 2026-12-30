@@ -61,10 +61,13 @@ test('VS Code Codex accounts become separate quota readings without tokens', t =
   assert.equal(run(now, '--limits', '--no-state', '--no-codex').quotas, undefined);
   const kept = doc.quotas[1].account;
   fs.writeFileSync(path.join(dir, 'accounts-index.json'), JSON.stringify({
-    accounts: [{ id: 'codex_two', accountId: 'acct-two', accountName: 'Work', email: 'work@example.com', lastQuotaAt: now,
+    accounts: [{ id: 'codex_two', accountId: 'acct-two', accountName: 'work@example.com', email: 'work@example.com', lastQuotaAt: now,
       quotaSummary: { weeklyPercentage: 10, weeklyResetTime: weekReset, weeklyWindowPresent: true, hourlyWindowPresent: false } }],
   }));
-  assert.equal(run(now, '--limits', '--no-state').quotas[0].account, kept);
+  const [renamed] = run(now, '--limits', '--no-state').quotas;
+  assert.equal(renamed.account, kept);
+  // The label shows while emails are hidden, so it is never an address.
+  assert.equal(renamed.label, 'Codex · work');
 });
 
 test('an explicit --home ignores XDG_CONFIG_HOME for the VS Code Codex index', t => {

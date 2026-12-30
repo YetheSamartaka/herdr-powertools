@@ -85,8 +85,14 @@ function tokensOf(doc) {
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`);
-  fs.writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, text, { flag: "wx", mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    // It can hold a sign-in: leave none behind.
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw error;
+  }
 }
 
 // The top-level `cli_auth_credentials_store` of a config.toml, or null when it has none.
@@ -94,8 +100,8 @@ export function parseCredentialsStore(tomlText) {
   for (const rawLine of tomlText.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (line.startsWith("[")) break; // Top-level keys precede table headers.
-    const match = /^cli_auth_credentials_store\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
-    if (match) return (match[1] ?? match[2]).trim().toLowerCase();
+    const match = /^(["']?)cli_auth_credentials_store\1\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(line);
+    if (match) return (match[2] ?? match[3]).trim().toLowerCase();
   }
   return null;
 }
@@ -173,9 +179,13 @@ function keepSignIn(codexDir, text, index, mirrorDir) {
   writeAtomic(path.join(codexDir, `auth.backup-${stamp}-${randomBytes(4).toString("hex")}.json`), text);
 }
 
-export async function switchCodexAccount(digest, { home = os.homedir(), customHome = false } = {}) {
+export async function switchCodexAccount(digest, { home = os.homedir(), customHome = false, codexHome = customHome ? null : process.env.CODEX_HOME } = {}) {
   if (!DIGEST.test(digest ?? "")) return { ok: false, error: "That Codex account is not saved." };
   const codexDir = path.join(home, ".codex");
+  // Agent Usage reads the login and the sessions in ~/.codex only: a Codex that uses another folder would not see the switch.
+  if (codexHome?.trim() && path.relative(codexDir, codexHome.trim()) !== "") {
+    return { ok: false, error: "Codex uses another folder here (CODEX_HOME). Sign in with Codex itself to change accounts." };
+  }
   return withSwitchLock(codexDir, () => {
     const indexPath = vscodeIndex(home, customHome);
     const index = readJson(indexPath);

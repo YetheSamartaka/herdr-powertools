@@ -4072,7 +4072,9 @@ function readCodexAccounts(home, now, loginAcct = null, customHome = false) {
       usedPercent(q.hourlyPercentage, raw?.primary_window?.used_percent),
       epochMs(q.hourlyResetTime ?? raw?.primary_window?.reset_at), at, now, 5);
     if (!week && !fiveHour) continue;
-    const name = typeof a.accountName === 'string' && a.accountName.trim() ? a.accountName.trim()
+    // A name can be an address too: its label shows also while emails are hidden.
+    const given = typeof a.accountName === 'string' ? a.accountName.trim() : '';
+    const name = /^[^\s@]+@[^\s@]+$/.test(given) ? given.split('@')[0] : given ? given
       : typeof a.email === 'string' && a.email.includes('@') ? a.email.split('@')[0] : 'account';
     const local = typeof a.email === 'string' && a.email.includes('@') ? a.email.split('@')[0] : '';
     prepared.push({ a, at, week, fiveHour, name, local,

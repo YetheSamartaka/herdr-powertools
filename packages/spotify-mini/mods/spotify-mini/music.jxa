@@ -179,7 +179,7 @@ function records(kind, fields) {
   throw new Error("The playlists changed while Music listed them.");
 }
 
-// The person's own playlists and the ones they added from Apple Music, without the smart ones Music makes.
+// Include personal playlists and those added from Apple Music. Leave out all smart playlists.
 function playlists() {
   const target = process();
   if (!target) return { ok: true, playlists: [] };

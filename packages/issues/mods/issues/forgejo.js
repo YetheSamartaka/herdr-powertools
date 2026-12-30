@@ -202,7 +202,7 @@ function asGitHub(i, inside, since) {
   const author = Date.parse(i.created_at) < since ? null : i.user?.login ?? null;
   return {
     number: i.number, title: i.title, url: i.html_url, body: i.body, createdAt: i.created_at, updatedAt: i.updated_at,
-    // Forgejo doesn't say who belongs to a repository. Those an issue can be assigned to may write to it.
+    // Forgejo's list of possible assignees can include team members with read-only access to pull requests.
     author: author && { login: author }, authorAssociation: inside.has(author) ? "COLLABORATOR" : "NONE",
     comments: { totalCount: i.comments },
     assignees: { nodes: i.assignees ?? [] },

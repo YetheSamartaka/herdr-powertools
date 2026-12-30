@@ -65,7 +65,11 @@ Save the entry and open the project folder. Git follows the entry in that folder
 
 ### Linked worktrees
 
-Open the bare Git directory in a Herdr terminal and show Git. This also works when the Git directory is inside a project folder you set up above. Graph and Refs show history without a checkout. Choose **Worktrees** to open an existing checkout in a new space or **New worktree…** to create one. Enter an existing branch name or a new one. A new branch starts at HEAD by default. To choose another commit, right-click it and select **New worktree here…**. The first worktree in an empty repository needs Git with `worktree add --orphan` support.
+Open the bare Git directory in a Herdr terminal and show Git. This also works when the Git directory is inside a project folder you set up above. Graph and Refs show history without a checkout. Choose **Worktrees** to open an existing checkout in a new space.
+
+If you listed this Git directory in **Power Tools Settings → Bare repositories**, the **Worktrees** menu offers **Open project folder**. Both **New worktree…** and **New worktree here…** are available only for Git directories you haven't listed there.
+
+To create a checkout, choose **New worktree…** and enter an existing branch name or a new one. A new branch starts at HEAD by default. To choose another commit, right-click it and select **New worktree here…**. The first worktree in an empty repository needs Git with `worktree add --orphan` support.
 
 New checkouts use Herdr’s worktree directory, normally `~/.herdr/worktrees`. Start your agent in the new space. You can also open a linked worktree directly. It has the usual Git actions and needs no settings entry.
 

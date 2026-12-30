@@ -9,7 +9,7 @@
 // `links`: the buttons at the bottom, which open a `uri` in the app, send a `command` or just open it.
 export const PLAYERS = {
   spotify: {
-    id: "spotify", name: "Spotify", title: "Spotify Mini", bundle: "com.spotify.client", helper: "macos.jxa",
+    id: "spotify", name: "Spotify", bundle: "com.spotify.client", helper: "macos.jxa",
     coverRetry: 60000, like: "menu", playlists: "pins", logo: "mods/spotify-mini/spotify-logo.svg",
     links: [
       { id: "search", tip: "Open search in Spotify", text: "Search", uri: "spotify:search" },
@@ -17,7 +17,7 @@ export const PLAYERS = {
     ],
   },
   apple_music: {
-    id: "apple_music", name: "Apple Music", title: "Apple Music", bundle: "com.apple.Music", helper: "music.jxa",
+    id: "apple_music", name: "Apple Music", bundle: "com.apple.Music", helper: "music.jxa",
     coverRetry: 5000, like: "favorite", playlists: "library",
     links: [{ id: "open-app", tip: "Open Music", text: "Open Music" }],
   },

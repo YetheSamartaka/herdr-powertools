@@ -1,6 +1,8 @@
-# Spotify Mini
+# Mini Music
 
 A macOS-only local player for the Power Tools status row, for Spotify or Apple Music ([below](#apple-music)). Its playback notification listener in `macos.jxa` is adapted from the MIT-licensed macOS helper in [jeffarese/herdr-spotify](https://github.com/jeffarese/herdr-spotify/blob/4eef56bb58d70e858a52c257936a56b5a57a79cb/mods/spotify/macos.jxa). The upstream notice is in the mod's LICENSE.
+
+The display name is Mini Music. Keep the mod name `spotify-mini`, the layout block, shortcuts, preference keys and data paths unchanged so existing installations keep their settings and pins.
 
 ## Files and state
 
@@ -25,7 +27,7 @@ Measure the clipped box and unwrapped text separately. Overflowing status text u
 
 Use the local OS to detect macOS. On cold start the status block initializes before `window().platform` is available. Using the window there leaves the status bar empty until a reload. Off macOS the status block draws an empty bar and the player says "Requires macOS".
 
-Power Tools Settings → Features controls Spotify Mini (`spotify_mini`, on by default). Keep `spotify-status` hidden in the layout file so the package is optional (issue #19). The status row shows it on macOS when installed and enabled. The saved visibility appears in `layout()`.
+Power Tools Settings → Features controls Mini Music (`spotify_mini`, on by default). Keep `spotify-status` hidden in the layout file so the package is optional (issue #19). The status row shows it on macOS when installed and enabled. The saved visibility appears in `layout()`.
 
 `layout()` is the file with the saved clicks: no option is applied in it, so a block that a personal layout hides through an option can still appear visible there. `hasStatus(tree, values, mod)` therefore applies the selected values of `layoutOptions()` itself, in file order and over the clicks, for any option that sets `hidden` on the block or on a node above it, and picks a stack's child as Herdr does (the active one among those not hidden, else the first of them). Two things it can't know. The blocks Herdr hides for a missing mod, which can't be this mod while it runs. And the value Herdr uses in place of a selected one that a missing mod makes unavailable: `layoutOptions()` gives the person's choice, and only Settings can read the other. In a personal layout where an option hides the row for another, missing mod, the open player can so take the status block for shown and leave the keys alone. In an enabled layout without a shown status block, the open player takes transport commands.
 
@@ -60,7 +62,9 @@ In the sandbox, with stand-ins for both helpers: the player of each app at zoom 
 
 ## Trying it
 
-Run `node --test packages/spotify-mini/mods/spotify-mini/spotify.test.mjs` and the native mod check. For the screenshot sandbox, use the `spotify` step. The stand-in supplies the requested Stargazer recording and fictional playlist pins. Physical typing, slider dragging and the live account's Like/Dislike toggle require a manual check.
+In the Herdr 0.1.21 screenshot sandbox on macOS, the empty player showed Mini Music with Apple Music in Graphite and Paper. The Features switch fit in a 610 px dialog in both themes. The demo copy put the Status bar section first for that check. The shots used stand-ins for both music apps. No physical keys or clicks were tested for the rename.
+
+Run `node --test packages/spotify-mini/mods/spotify-mini/spotify.test.mjs` and the native mod check. For the screenshot sandbox, use the `spotify` step. The demo helpers show Stargazer playing in Spotify and paused in Apple Music, with fictional playlists. The screenshot step restores the previous music app choice. Physical typing, slider dragging and the live account's Like/Dislike toggle require a manual check.
 
 Herdr 0.1.18 rendered the playing and idle status item and the panel in an isolated window. A test copy exercised the real input states, saved and removed a pin, opened its canonical URI and dispatched play/pause, both track changes, both volume steps, Like and My Playlists to the stand-in. The native macOS helper also read the installed player's state and completed its notification wait.
 

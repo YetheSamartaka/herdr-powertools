@@ -1,8 +1,8 @@
-# Spotify Mini
+# Mini Music
 
-Control Spotify Free on the Mac running Herdr. Open the current song to save it and open the playlists you use most.
+Control Spotify or Apple Music on the Mac running Herdr. Play or pause a song, save it and open playlists. Spotify Free works too.
 
-![Spotify Mini](preview.png)
+![Mini Music](preview.png)
 
 ## What you see
 

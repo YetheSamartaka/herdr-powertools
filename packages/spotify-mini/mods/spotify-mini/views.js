@@ -186,14 +186,16 @@ export function likedSongMenu(v, theme) {
       .child(icon("like", 14).text_color(t.muted)).child(title)));
 }
 
+const playerTitle = "Mini Music";
+
 export function statusBar(v, t, hidden, cx) {
   const s = v.player;
-  const { name, title } = v.app ?? { name: "Spotify", title: "Spotify Mini" };
+  const name = v.app?.name ?? "Spotify";
   const [bright, darker] = colorsOf(v.app).mark;
   const bar = h_flex().size_full().min_w(0).px(3).items_center().bg(t.chrome);
   if (!v.mac) return bar;
   const open = h_flex().id("open-spotify-mini").h_full().min_w(0).flex_1().items_center().gap(6).px(3).rounded(4)
-    .cursor_pointer().role("button").accessibility_label("Open " + title + "…")
+    .cursor_pointer().role("button").accessibility_label("Open " + playerTitle + "…")
     .hover(h => h.bg(t.hover)).on_mouse_down("left", () => v.pressSong()).on_click(() => v.clickSong()).child(playingMark(v.latest("playing"), t.muted, isDark(t.chrome) ? bright : darker));
   if (s.running && s.track) {
     const song = hidden ? name : [s.track.title, s.track.artist].filter(Boolean).join(" · ") || name;
@@ -202,7 +204,7 @@ export function statusBar(v, t, hidden, cx) {
   } else {
     const marquee = v.marquees.get("status-title");
     if (marquee) marquee.motion = null;
-    open.tooltip("Open " + title + "…");
+    open.tooltip("Open " + playerTitle + "…");
   }
   bar.child(open);
   if (s.running && s.track) bar.child(controls(v, t, true));
@@ -303,7 +305,7 @@ function elapsed(v, t) {
 // The player of every app. `theme` is only for what Herdr draws in the fields of the pin form.
 export function panel(v, theme) {
   const app = v.app, t = colorsOf(app), s = v.player, track = s.track, pins = app.playlists === "pins";
-  const title = track?.title || app.title;
+  const title = track?.title || playerTitle;
   const subtitle = !v.mac ? "Requires macOS" : s.error || track?.artist ||
     (track ? "" : s.running === false ? "Press Play to open " + app.name : s.running ? "Nothing playing" : "Connecting…");
   const info = v_flex().flex_1().min_w(0).gap(4).child(marquee(v, "player-title", title, 16, t.foreground, { bold: true }));

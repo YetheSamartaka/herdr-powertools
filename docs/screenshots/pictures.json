@@ -17,9 +17,10 @@
     },
     "spotify-mini": {
       "cards": [
-        {"src": "raw/spotify-player.png", "crop": [650, 237, 920, 936], "at": [300, 42], "scale": 0.92},
-        {"src": "raw/spotify-bar.png", "crop": [1396, 1356, 640, 54], "at": [865, 925]},
-        {"src": "raw/spotify-paused.png", "crop": [1396, 1356, 640, 54], "at": [175, 925]}
+        {"src": "raw/spotify-player.png", "crop": [1356, 614, 680, 728], "at": [120, 115], "radius": 16},
+        {"src": "raw/music-player.png", "crop": [1356, 614, 680, 728], "at": [880, 115], "radius": 16},
+        {"src": "raw/spotify-bar.png", "crop": [1396, 1356, 640, 54], "at": [160, 881]},
+        {"src": "raw/music-paused.png", "crop": [1396, 1356, 640, 54], "at": [920, 881]}
       ]
     },
     "powertools-settings": {

@@ -7,6 +7,16 @@ import { pinPlaylist, playlistId, readPins } from "./pins.js";
 import { coverAsset, hasStatus, playerPlace, scrollDistance, statusEdge, statusWidth } from "./display.js";
 import { PLAYERS, chosenPlayer } from "./players.js";
 
+test("the palette opens Mini Music by its existing mod name", () => {
+  const manifest = JSON.parse(readFileSync(new URL("./mod.json", import.meta.url), "utf8"));
+  const [entry] = manifest.palette;
+  assert.equal(manifest.title, "Mini Music");
+  assert.equal(entry.title, manifest.title);
+  assert.equal(entry.command, "mod.open");
+  assert.equal(entry.args.name, "spotify-mini");
+  for (const app of Object.values(PLAYERS)) assert.ok(entry.words.includes(app.name.toLowerCase()));
+});
+
 test("pausing keeps the transport visible while a closed or empty player folds to its launcher", () => {
   const state = { running: true, track: { id: "spotify:track:demo" } };
   assert.equal(statusWidth({ ...state, playing: true }), 320);
@@ -61,7 +71,7 @@ test("a status block counts only where the layout shows it", () => {
 
 test("a layout option's selected value hides or shows the status block over the saved click", () => {
   const shows = (tree, values) => hasStatus(tree, values, "spotify-mini");
-  const off = { kind: "switch", label: "Spotify Mini", default: true, set: { off: { "spotify-status": { hidden: true } } } };
+  const off = { kind: "switch", label: "Mini Music", default: true, set: { off: { "spotify-status": { hidden: true } } } };
   assert.equal(shows(withStatus(statusBlock, { spotify_mini: off }), { spotify_mini: true }), true);
   assert.equal(shows(withStatus(statusBlock, { spotify_mini: off }), { spotify_mini: false }), false);
   // A value Herdr did not report leaves the layout as written.
@@ -72,13 +82,13 @@ test("a layout option's selected value hides or shows the status block over the 
   assert.equal(shows(withStatus(statusBlock, { row }), { row: "hide" }), false);
   assert.equal(shows(withStatus(statusBlock, { row }), { row: "show" }), true);
   // A selected value that shows the block wins over a saved Hide click.
-  const on = { kind: "switch", label: "Spotify Mini", default: false, set: { on: { "spotify-status": { hidden: false } } } };
+  const on = { kind: "switch", label: "Mini Music", default: false, set: { on: { "spotify-status": { hidden: false } } } };
   assert.equal(shows(withStatus({ ...statusBlock, hidden: true }, { spotify_mini: on }), { spotify_mini: true }), true);
   assert.equal(shows(withStatus({ ...statusBlock, hidden: true }, { spotify_mini: on }), { spotify_mini: false }), false);
   // Several options on the same field: the last one in file order wins.
   assert.equal(shows(withStatus(statusBlock, { spotify_mini: off, later: on }), { spotify_mini: false, later: true }), true);
   // `"hidden": null` clears a saved Hide click.
-  const clear = { kind: "switch", label: "Spotify Mini", default: false, set: { on: { "spotify-status": { hidden: null } } } };
+  const clear = { kind: "switch", label: "Mini Music", default: false, set: { on: { "spotify-status": { hidden: null } } } };
   assert.equal(shows(withStatus({ ...statusBlock, hidden: true }, { clear }), { clear: true }), true);
   // An option that hides a stack's active child leaves the stack on its next one.
   const stacked = hide => ({
@@ -252,14 +262,14 @@ test("My Playlists opens Spotify and leaves it focused", () => {
 });
 
 const viewScript = readFileSync(new URL("./main.js", import.meta.url), "utf8")
-  .replace(/^import .*;\r?\n/gm, "").replace("export default class SpotifyMini", "class SpotifyMini");
+  .replace(/^import .*;\r?\n/gm, "").replace("export default class MiniMusic", "class MiniMusic");
 
 function controlHarness(options = {}, shared = () => null) {
   const calls = [], warnings = [], tasks = [], overlays = [], closed = [], ran = [];
   const track = { id: "spotify:track:" + id };
   const state = { ok: true, running: true, playing: true, volume: 60, track };
   const given = {}, files = {}, store = {};
-  const viewType = vm.runInNewContext(viewScript + "\nSpotifyMini", {
+  const viewType = vm.runInNewContext(viewScript + "\nMiniMusic", {
     View: class {}, shared: k => k === "powertools.features" ? options : store[k] ?? shared(k), setShared: (k, value) => { store[k] = value; }, layoutOptions: () => ({}), appHome: () => "/demo", statusWidth, coverAsset, chosenPlayer, playerPlace, statusEdge, PLAYER_SIZE: { width: 340, height: 364 }, ScrollHandle: { new: () => ({}) }, checking: () => false, theme: () => ({}), props: () => given.props, platform: () => "darwin", readTextFile: async () => null, readPins, fs: { exists: async () => (files.checked?.(), false) },
     nextCommand: () => new Promise(() => {}), SliderState: { new: () => ({ on() {}, set_value() {} }) }, div: () => ({ size_0() {} }), window: () => ({}), settings: () => ({}), run: (name, args) => ran.push([name, args]),
     layout: () => ({}),

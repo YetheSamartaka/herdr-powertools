@@ -76,7 +76,7 @@ function bindMenuKeys(cx) {
   boundKeys = version;
 }
 
-export default class SpotifyMini extends View {
+export default class MiniMusic extends View {
   init(_p, cx) {
     const p = props() ?? {};
     this.block = p.statusBlock;
@@ -650,7 +650,7 @@ export default class SpotifyMini extends View {
     cx.spawn(async cx => {
       await cx.sleep(0);
       this.closePanel();
-      if (this.disabled) notify({ title: "Music player is off", body: "Turn it on in Power Tools Settings → Features." });
+      if (this.disabled) notify({ title: "Mini Music is off", body: "Turn it on in Power Tools Settings → Features." });
     });
   }
 

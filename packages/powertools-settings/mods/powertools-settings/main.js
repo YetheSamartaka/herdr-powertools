@@ -341,7 +341,7 @@ export default class PowerToolsSettings extends View {
       this.available = {
         agent_usage: installed,
         spotify_mini: spotify,
-        music_player: spotify && players, // an older Spotify Mini has no choice
+        music_player: spotify && players, // older versions only support Spotify
         machine_stats: stats,
         container_discovery: spaces,
         space_git: spaces,
@@ -440,7 +440,7 @@ export default class PowerToolsSettings extends View {
       .child(v_flex().w_full().child(heading(t, "Tabs and pane headers")).child(card(t, tabs))
         .when(festive && Boolean(this.birthdayError), el => el.child(caption(t, this.birthdayError, t.ansi1))))
       .child(v_flex().w_full().child(heading(t, "Status bar")).child(card(t, [
-        feature("spotify_mini", "Music player", "Show playback controls and enable the player and its shortcuts."),
+        feature("spotify_mini", "Mini Music", "Show playback controls and enable the player and its shortcuts."),
         ...music,
       ])).child(caption(t, "Turning a feature off stops its background work across layouts. Commands already running can finish.")));
   }

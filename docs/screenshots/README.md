@@ -43,7 +43,7 @@ quit_sandbox            # close the window and stop its core
 | `launch.sh` | Starts the sandbox's Herdr with a clean environment |
 | `scene.sh` | The scene every picture starts from |
 | `shoot.sh` | The raw shots, in steps: `diff images editor guides split files search goto issues switcher git sidebar stats agents window usage review history ci tools spotify settings panes database providers` |
-| `spotify-osascript.sh` | The sandbox substitute for Spotify's macOS scripting helper. The Spotify step stages [Stargazer by Bird of Prey](https://open.spotify.com/track/1gWKIOySPIvxvV3GwGA5Rf), with its public Spotify cover and two fictional pins. It captures the player and both transport states. Other steps see a closed player. |
+| `spotify-osascript.sh` | The sandbox substitute for both macOS music helpers. The `spotify` step shows [Stargazer by Bird of Prey](https://open.spotify.com/track/1gWKIOySPIvxvV3GwGA5Rf) playing in Spotify and paused in Apple Music. Both use the public Spotify cover and fictional playlists. Other steps see a closed player. |
 | `pictures.json` | Every picture: its canvas, and which parts of which shots go where |
 | `frame.py` | Draws them: the backdrop, each part as a card with rounded corners, a hairline and a shadow |
 | `make.sh` | Runs `frame.py`, then saves each picture as lossless WebP in `docs/images/` |

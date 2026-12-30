@@ -13,6 +13,9 @@ test('the cache file: the highest of the reading, the peak and the samples of th
   const iso = new Date(resets).toISOString();
   const c = (o) => JSON.stringify({ fiveHour: null, fiveHourResets: null, sevenDay: 50, sevenDayResets: iso, ...o });
   assert.equal(L.fromCache(c({})).pct, 50);
+  const reading = L.fromCache(c({ week: { resets: iso, samples: [[now, 63, 'extra'], [null, 90]] } }));
+  assert.deepEqual(reading.samples, [[now, 63]]);
+  assert.equal(reading.pct, 63);
   assert.equal(L.fromCache(c({ week: { resets: iso, peak: 61, samples: [[now, 58]] } })).pct, 61);
   assert.equal(L.fromCache(c({ week: { resets: iso, peak: 52, samples: [[now, 63]] } })).pct, 63);
   assert.equal(L.fromCache(c({ week: { resets: new Date(resets - 7 * DAY).toISOString(), peak: 90, samples: [[now, 95]] } })).pct, 50);

@@ -176,6 +176,11 @@ test("an installed settings panel receives every dashboard destination, older or
   assert.equal(opened.pop().props.role, "settings");
   registryText = registry.MISTRAL_QUOTA_NETWORK;
   assert.equal(await dashboard.settingsInstalled(), false);
+  registryText += " " + registry.CLAUDE_QUOTA_NETWORK;
+  dashboard.hasSettings = await dashboard.settingsInstalled();
+  assert.equal(dashboard.hasSettings, false);
+  dashboard.openSettings();
+  assert.equal(opened.pop().props.role, "settings");
   registryText = readFileSync(moduleOf("usage-agents"), "utf8");
   dashboard.hasSettings = await dashboard.settingsInstalled();
   assert.equal(dashboard.hasSettings, true);
@@ -436,6 +441,17 @@ test("Escape goes back from a guide, a link confirmation or a forecast day befor
     assert.deepEqual([dialog.hasStep(), keyboard], [false, "dialog"], answer);
   }
   assert.equal(h.shared(schedule.SCHEDULE), null);
+  // Leaving setup brings the unfinished name back. A second Escape cancels the edit.
+  for (const setup of ["claude", "pi"]) {
+    dialog.select("subscriptions", cx);
+    const draft = { id: "claude" };
+    Object.assign(dialog, { setup, naming: draft });
+    escape();
+    assert.equal(dialog.pageId(), "subscriptions");
+    assert.equal(dialog.naming, draft);
+    escape();
+    assert.deepEqual([dialog.hasStep(), closed], [false, 0]);
+  }
   // The statusline guide opened from the Claude instructions goes back to them first.
   dialog.select("subscriptions", cx);
   Object.assign(dialog, { setup: "claude", guide: true });

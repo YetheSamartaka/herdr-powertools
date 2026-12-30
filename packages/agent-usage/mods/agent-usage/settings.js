@@ -44,8 +44,8 @@ export default class UsageSettings {
     else if (this.asks()) this.forecast.asking = false;
     else if (this.guide) this.guide = false;
     else if (this.linking) this.linking = null;
-    else if (this.naming) this.naming = null;
     else if (this.setup) this.setup = null;
+    else if (this.naming) this.naming = null;
     else return false;
     this.handle.focus();
     cx.notify();

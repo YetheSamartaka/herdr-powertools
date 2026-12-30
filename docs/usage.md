@@ -31,7 +31,7 @@ Using another app? It can [write a local quota file](#add-a-local-quota-source) 
 
 To stop Agent Usage checks in every layout, turn off **Agent Usage** in **[Power Tools Settings](powertools-settings.md) → Features**. The widget disappears and the dashboard closes. Shortcuts and the command palette cannot restart collection. This includes local quota files, online checks and remote scans. A command already running can finish. Your history and preferences stay saved. Helpers you configured separately in Claude Code or Pi still run there.
 
-Click **Settings…** in Agent Usage or open [Power Tools Settings](powertools-settings.md) → **Agent Usage** from the command palette. If Power Tools Settings is absent or lacks the new panel, Agent Usage opens the same four tabs in a standalone dialog. The steps below work in either dialog.
+Click **Settings…** in Agent Usage or open [Power Tools Settings](powertools-settings.md) → **Agent Usage** from the command palette. If Power Tools Settings is missing or too old to name accounts, use **Settings…** in Agent Usage. It opens the same four tabs in a standalone dialog.
 
 **Upgrading?** Update both packages if you have both installed. Your agent switches, devcontainer preference, model rules, custom prices and history carry over. Keep a working Claude statusline. Agent Usage includes local Mistral Vibe and Antigravity sessions by default when present. Claude, Codex, Copilot, Mistral Vibe and Antigravity online checks stay off unless you enable them separately. An older Copilot link without a recorded cache and machine needs [confirmation](#online-quota-checks) before the readings combine.
 
@@ -289,7 +289,7 @@ Each subscription gets a row for its most urgent limit. Click the readings to op
 
 - **Simple mode** — `r` refreshes local limits, `h` toggles Hide Names and Escape closes the list.
 - **Dashboard** — `1` to `4` select the range, `r` refreshes, and `h` [hides names](hide-names.md). Escape clears a project filter first, then closes the dashboard.
-- **Settings** — Tab and Shift-Tab move between controls. Enter or Space activates a focused button or switch. Escape goes back from setup or link confirmation before closing Settings. The X closes Settings directly.
+- **Settings** — Tab and Shift-Tab move between controls. Enter or Space activates a focused button or switch. Escape goes back from setup or link confirmation. If you opened setup while editing an account name, Escape returns to the unfinished name. Press Escape again to cancel the edit. The X closes Settings directly.
 
 The default `keys.json` binds `cmd-shift-u` to `mod.open:agent-usage` in `global`. You can also bind `agent-usage.refresh`, `agent-usage.day`, `agent-usage.week`, `agent-usage.month`, `agent-usage.all`, `agent-usage.names`, `agent-usage.claude`, `agent-usage.codex`, `agent-usage.copilot`, `agent-usage.mistral`, `agent-usage.agy` and `agent-usage.settings` (also available as `agent-usage.providers`).
 

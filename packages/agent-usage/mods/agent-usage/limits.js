@@ -66,7 +66,10 @@ export function fromCache(text) {
   const resets = ms(c.sevenDayResets);
   let pct = c.sevenDay;
   const w = c.week && typeof c.week === "object" ? c.week : null;
-  const samples = w && Array.isArray(w.samples) && ms(w.resets) === resets ? w.samples.filter((s) => Array.isArray(s) && Number.isFinite(s[1])) : [];
+  // The sidebar shares these samples with Settings. Keep only the time and percentage.
+  const samples = w && Array.isArray(w.samples) && ms(w.resets) === resets
+    ? w.samples.filter(s => Array.isArray(s) && Number.isFinite(s[0]) && Number.isFinite(s[1])).map(([at, value]) => [at, value])
+    : [];
   const judged = w && ms(w.resets) === resets && typeof w.peak === "number" && w.seen && typeof w.seen === "object";
   if (judged) pct = w.peak;
   else {

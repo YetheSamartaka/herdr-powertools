@@ -1293,7 +1293,7 @@ export default class Usage extends View {
         if (await readTextFile(dir + "/" + file) == null) return false;
       }
       const support = await onlineSupport(readTextFile, dir);
-      return support.mistral && support.claudeOnline;
+      return support.mistral && support.claudeOnline && support.names;
     } catch { return false; }
   }
 

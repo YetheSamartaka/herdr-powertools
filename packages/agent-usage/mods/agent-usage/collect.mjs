@@ -4017,7 +4017,7 @@ function quotaObservation(q, now) {
 // VS Code's Codex Accounts Manager keeps each saved personal or work account's last quota
 // summary in accounts-index.json. Percentages there are remaining; Herdr shows used. Reset
 // times are seconds. Tokens live in other files and are never read.
-function vscodeCodexIndex(home) {
+function vscodeCodexIndex(home, customHome) {
   if (process.platform === 'win32') {
     return path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'globalStorage',
       'wannanbigpig.codex-accounts-manager', 'accounts-index.json');
@@ -4026,7 +4026,8 @@ function vscodeCodexIndex(home) {
     return path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage',
       'wannanbigpig.codex-accounts-manager', 'accounts-index.json');
   }
-  const configHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  // An explicit --home is a fixture or another machine's tree: never follow this process's XDG path.
+  const configHome = customHome ? path.join(home, '.config') : (process.env.XDG_CONFIG_HOME || path.join(home, '.config'));
   return path.join(configHome, 'Code', 'User', 'globalStorage',
     'wannanbigpig.codex-accounts-manager', 'accounts-index.json');
 }
@@ -4049,10 +4050,10 @@ function liveWindow(pct, resets, at, now, hours) {
   if (resets > at + (hours * 60 + 5) * 60000) return null;
   return { pct, resets };
 }
-function readCodexAccounts(home, now, loginAcct = null) {
+function readCodexAccounts(home, now, loginAcct = null, customHome = false) {
   let doc;
   try {
-    const file = vscodeCodexIndex(home);
+    const file = vscodeCodexIndex(home, customHome);
     const st = fs.statSync(file);
     if (!st.isFile() || st.size > 8_000_000) return [];
     doc = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -4084,18 +4085,16 @@ function readCodexAccounts(home, now, loginAcct = null) {
     if (loginAcct && acct === loginAcct) continue;
     counts.set(p.name, (counts.get(p.name) ?? 0) + 1);
   }
-  const used = new Set();
   const out = [];
   for (const p of prepared) {
     const acct = p.accountId ? accountDigest('codex', p.accountId) : null;
     const shown = !(loginAcct && acct === loginAcct) && counts.get(p.name) > 1 && p.local ? p.local : p.name;
-    let account = quotaSlug(p.local) || quotaSlug(p.a.id) || quotaSlug(shown) || 'account';
-    let unique = account, n = 2;
-    while (used.has(unique)) {
-      const suffix = `-${n++}`;
-      unique = account.slice(0, 24 - suffix.length) + suffix;
-    }
-    used.add(unique);
+    const stem = quotaSlug(p.local) || quotaSlug(p.a.id) || quotaSlug(p.name) || 'account';
+    // The slug always carries a hash of the account itself, never a list-order suffix,
+    // so a removed or expired neighbour cannot move another account onto this row id.
+    const identity = p.accountId || (typeof p.a.email === 'string' ? p.a.email.toLowerCase() : '') || p.a.id || stem;
+    const hash = createHash('sha256').update(`codex-vscode:${identity}`).digest('hex').slice(0, 6);
+    const unique = `${stem.slice(0, 17)}-${hash}`;
     const reading = { v: 1, source: 'vscode', provider: 'codex', account: unique, at: p.at,
       label: `Codex · ${shown}`, ...(p.week && { week: p.week }), ...(p.fiveHour && { fiveHour: p.fiveHour }) };
     if (acct) reading.acct = acct;
@@ -4868,7 +4867,7 @@ async function main(argv) {
     if (!quotaDir) return {};
     if (!imports) {
       const quotasAt = opt.now ?? Date.now();
-      const quotas = [...readQuotas(quotaDir, quotasAt), ...(on('codex') ? readCodexAccounts(home, quotasAt, codexLogin(home)?.acct ?? null) : [])];
+      const quotas = [...readQuotas(quotaDir, quotasAt), ...(on('codex') ? readCodexAccounts(home, quotasAt, codexLogin(home)?.acct ?? null, customHome) : [])];
       imports = { quotasAt, ...(quotas.length && { quotas }) };
     }
     return imports;

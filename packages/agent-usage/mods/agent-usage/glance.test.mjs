@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 import { AGENTS, QUOTA_AGENTS, QUOTA_AGENT_IDS, CLAUDE_QUOTA_NETWORK, CODEX_QUOTA_NETWORK, AGY_QUOTA_NETWORK, COPILOT_QUOTA_NETWORK, OMP_QUOTAS, OMP_QUOTA_NETWORK, quotaAgentsOn } from "./usage-agents.js";
 import { mergeAgy, codexFiveHour, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, ONLINE_CHECKS, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, ompFlags, MISTRAL_LOGIN, logInToMistral, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin } from "./subscriptions.js";
-import { widgetRows, dur, codexPick, codexLast, sampledCodexWeek } from "./limits.js";
+import { widgetRows, widgetForecast, dur, codexPick, codexLast, sampledCodexWeek } from "./limits.js";
 import { WEEK_MS, HOUR_MS } from "./pace.js";
 
 const source = new URL("glance.js", import.meta.url);
@@ -12,7 +12,7 @@ const dashboard = "agent-usage.limits";
 
 function widget(state, host = {}) {
   const { cx, settle } = events();
-  const mod = view(source, { layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, collectedAt, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, dur, shared: key => state[key],
+  const mod = view(source, { layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, collectedAt, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, widgetForecast, dur, shared: key => state[key],
     SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin, appHome: () => "/fixture", checking: () => true, app: () => ({ active: true }), theme: () => ({}), layout: () => null, ...host });
   mod.init(cx, "side");
   mod.side = (_t, rows) => rows;
@@ -226,7 +226,7 @@ test("inactive init and settings changes only read local data and leave both che
   const { cx, settle } = events();
   cx.timer = { every() { return { cancel() {} }; } };
   // Use the real init path, including its initial automatic poll.
-  const real = view(source, { layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, collectedAt, beginCheck, beginCodexCheck, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin, shared: k => state[k],
+  const real = view(source, { layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, collectedAt, beginCheck, beginCodexCheck, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, widgetForecast, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin, shared: k => state[k],
     appHome: () => "/fixture", checking: () => false, app: () => ({ active }), theme: () => ({}), layout: () => null,
     exec: async (_, args) => { calls.push(...args.filter(x => x.endsWith("-quota-network"))); return { code: 0, stdout: '{"limits":{}}' }; } });
   real.side = () => [];

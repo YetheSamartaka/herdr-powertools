@@ -18,9 +18,10 @@
 // sources. Claude's comes with the limits step. For Codex that step gives only the login and since
 // when a session reading is its (`codexLogin`). The dialog's reading has the collection's own.
 //
-// Each subscription has a row. The bar follows the most urgent window. The figures show the
-// five-hour and weekly percentages, or the monthly percentage with an M. The shared footer
-// previews the hovered row. The rail keeps every icon and those figures, with the full reading on hover.
+// Each subscription has a row. The bar follows the most urgent window. The figures read
+// "47% 5h, 82% W", or "42% M" for a monthly limit. Copilot Chat and the forecast footer
+// follow agent-usage.sidebarCopilotFree and agent-usage.sidebarForecast. The rail keeps every
+// icon and those figures, with the full reading on hover.
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -29,7 +30,7 @@ import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, limitRow
 import * as C from "./controls.js";
 import { agentIcon } from "./usage-icon.js";
 import { QUOTA_AGENTS, quotaAgentsOn } from "./usage-agents.js";
-import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin } from "./subscriptions.js";
+import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral, withCodexLogin } from "./subscriptions.js";
 import { WEEK_MS } from "./pace.js";
 import { runLocal } from "./local-run.js";
 import { sh } from "./sh.js";
@@ -408,17 +409,6 @@ export default class Glance {
     return rows.filter((r) => hidden[r.agent] !== true);
   }
 
-  hideFromSidebar(id) {
-    setShared(SIDEBAR_HIDDEN, { ...(shared(SIDEBAR_HIDDEN) ?? {}), [id]: true });
-  }
-
-  hideButton(t, id) {
-    return C.icon(t, `usage-hide-${id}`, C.chrome("x"), "Hide from sidebar", (cx) => {
-      cx.stop_propagation();
-      this.hideFromSidebar(id);
-    }, { place: "row" }).text_color(t.dim);
-  }
-
   updateShown(now) {
     let shown = this.rows(now, this.prefs);
     // A saved reading must not hide that the checks have stopped.
@@ -680,11 +670,24 @@ export default class Glance {
     return sidebarWidth() < RAIL_ONE_LINE ? b.px(4) : b;
   }
 
-  track(t, x, h, tickH) {
+  track(t, x, h, tickH, barW) {
     const color = x.old ? t.dim : levelColor(x.level, t);
-    return div().relative().w_full().h(h).flex_none().rounded(h / 2).bg(t.border)
-      .child(div().absolute().left(0).top(0).h_full().w(`${Math.max(0, Math.min(100, x.pct))}%`).rounded(h / 2).bg(color))
-      .when(tickH > 0, (d) => d.child(div().absolute().left(`${Math.max(0, Math.min(100, x.even))}%`).top((h - tickH) / 2).w(2).h(tickH).ml(-1).bg(x.old ? t.dim : t.foreground)));
+    const pct = Math.max(0, Math.min(100, x.pct ?? 0));
+    const track = div().relative().min_w(0).h(h).flex_none().rounded(h / 2).bg(t.border);
+    return (barW != null ? track.w(barW) : track.w_full())
+      .child(div().absolute().left(0).top(0).h_full().w(`${pct}%`).rounded(h / 2).bg(color).when(pct > 0, (d) => d.min_w(h)))
+      .when(tickH > 0 && x.even != null, (d) => d.child(div().absolute().left(`${Math.max(0, Math.min(100, x.even))}%`).top(-1).w(2).h(h + 2).ml(-1).rounded(1).bg(x.old ? t.dim : t.foreground)));
+  }
+
+  figures(t, x, width) {
+    const pad = (n) => String(n).padStart(2, " ");
+    const five = x.fivePct != null ? `${pad(x.fivePct)}% 5h` : "     ";
+    const rest = x.weekPct != null ? `${pad(x.weekPct)}% W`
+      : x.monthPct != null ? `${pad(x.monthPct)}% M`
+      : x.fivePct == null ? (x.figures ?? `${x.pct}%`) : "    ";
+    const text = x.fivePct != null || x.weekPct != null || x.monthPct != null ? `${five} ${rest}` : rest;
+    return div().w(width < 210 ? 84 : 92).flex_none().text_right().whitespace_nowrap().font_family(MONO()).text_size(11).font_semibold()
+      .text_color(x.old ? t.dim : t.foreground).child(text);
   }
 
   tip(x) {
@@ -724,43 +727,49 @@ export default class Glance {
       row.child(h_flex().gap(5).items_center()
         .child(agentIcon(x.agent, 12))
         .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.weekly ? `${x.label} week` : x.month ? `${x.label} month` : x.label))
-        .when(codexAccountRow(x.agent), (d) => d.child(this.hideButton(t, x.agent)))
         .when(Boolean(x.login), (d) => d.child(this.loginButton(t)))
-        .when(!x.reset && !x.login, (d) => d.child(div().text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(x.figures ?? `${x.pct}%`))));
-      if (!x.reset && !x.login) row.child(this.track(t, x, 4, 8));
+        .when(!x.reset && !x.login, (d) => d.child(this.figures(t, x, width))));
+      if (!x.reset && !x.login) row.child(this.track(t, x, 6, 8));
       el.child(row);
     } else {
       // With a "Log in" row the block still fits in SIDE_H.
       el.gap(rows.some((x) => x.login) ? 4 : 5);
-      // The names' column is as wide as the longest name ("Copilot Chat"), up to 45% of the row,
+      // The names' column is as wide as the longest name, up to 36% of the row,
       // and the bars start a clear gap after it.
       const longest = Math.max(...rows.map((x) => x.label.length));
-      const nameW = Math.min(Math.round((width - 32) * 0.45), Math.max(width < 210 ? 62 : 74, 17 + Math.ceil(longest * 11.5 * 0.56)));
+      const nameW = Math.min(Math.round((width - 32) * 0.36), Math.max(width < 210 ? 56 : 68, 17 + Math.ceil(longest * 11.5 * 0.5)));
+      const gap = width < 210 ? 6 : 10;
+      const figuresW = width < 210 ? 84 : 92;
+      // Leave the row gap as breathing room before the percentages, and give the rest to the bar.
+      const barW = Number.isFinite(width) ? Math.max(36, width - 32 - nameW - figuresW - gap * 2) : 48;
       const list = this.scrollRows(rows) ? v_flex().id("usage-scroll").flex_1().min_h(0).gap(5).overflow_y_scroll() : el;
       for (const x of rows) {
-        const row = preview(h_flex().h(20).flex_none().gap(width < 210 ? 6 : 10).items_center(), x);
+        const row = preview(h_flex().h(20).flex_none().gap(gap).items_center(), x);
         row.child(h_flex().w(nameW).flex_none().gap(5).items_center()
           .child(agentIcon(x.agent, 12))
           .child(div().min_w(0).truncate().text_size(11.5).text_color(x.old ? t.dim : t.muted).child(x.label)))
           .when(Boolean(x.reset), (d) => d.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(x.words)))
           .when(Boolean(x.login), (d) => d.child(div().flex_1()).child(this.loginButton(t)))
-          .when(!x.reset && !x.login, (d) => d.child(div().flex_1().min_w(0).child(this.track(t, x, 4, 8))))
-          .when(codexAccountRow(x.agent), (d) => d.child(this.hideButton(t, x.agent)))
-          .when(!x.reset && !x.login, (d) => d.child(div().w(width < 210 ? 58 : 68).flex_none().text_right().whitespace_nowrap().text_size(12).font_semibold().text_color(x.old ? t.dim : t.foreground).child(x.figures ?? `${x.pct}%`)));
+          .when(!x.reset && !x.login, (d) => d.child(this.track(t, x, 6, 8, barW)))
+          .when(!x.reset && !x.login, (d) => d.child(this.figures(t, x, width)));
         list.child(row);
       }
       if (list !== el) el.child(list);
     }
 
-    const read = rows.filter((r) => !r.login);
-    const x = widgetForecast(read, this.hoverAgent);
     const footer = h_flex().id("usage-forecast").gap(6).items_center().text_size(11.5);
-    if (x) {
-      const color = x.old ? t.dim : x.level === "ok" ? t.muted : levelColor(x.level, t);
-      footer.tooltip(x.agent ? this.tip(x) : read.map((r) => this.tip(r)).join("\n"));
-      if (x.agent) footer.child(agentIcon(x.agent, 12));
-      footer.child(div().flex_1().min_w(0).truncate().text_color(color).child(x.words));
-      if (x.rate && width >= 250) footer.child(div().flex_none().text_size(12).text_color(t.muted).child(x.rate));
+    if (this.prefs.sidebarForecast !== false) {
+      const read = rows.filter((r) => !r.login);
+      const x = widgetForecast(read, this.hoverAgent);
+      if (x) {
+        const color = x.old ? t.dim : x.level === "ok" ? t.muted : levelColor(x.level, t);
+        footer.tooltip(x.agent ? this.tip(x) : read.map((r) => this.tip(r)).join("\n"));
+        if (x.agent) footer.child(agentIcon(x.agent, 12));
+        footer.child(div().flex_1().min_w(0).truncate().text_color(color).child(x.words));
+        if (x.rate && width >= 250) footer.child(div().flex_none().text_size(12).text_color(t.muted).child(x.rate));
+      } else {
+        footer.child(div().flex_1());
+      }
     } else {
       footer.child(div().flex_1());
     }

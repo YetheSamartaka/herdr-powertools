@@ -1,7 +1,7 @@
 import { h_flex, v_flex, InputState } from "gpui-base";
-import { appHome, closeOverlay, home, run, shared, setShared, window as app } from "herdr";
+import { appHome, checking, closeOverlay, exec, home, run, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, OMP_QUOTAS, OMP_QUOTA_NETWORK, ACCOUNT_NAMES, agentOn, agentOf } from "./usage-agents.js";
-import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow } from "./subscriptions.js";
+import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import * as C from "./controls.js";
 import { button, caption, input, pathRow, row, section, toggle } from "./settings-ui.js";
@@ -227,6 +227,32 @@ export function subscriptionSettings(view, t, cx) {
     });
   const primaryChoice = id => !codexAccountRow(id) ? null : button(t, "primary-" + id,
     prefs.codexPrimary === id ? "Primary" : "Set primary", () => setShared(CODEX_PRIMARY, id), null, prefs.codexPrimary === id);
+  const loginAcct = () => value("codex")?.acct ?? null;
+  const switchChoice = (id, q) => {
+    if (!codexAccountRow(id) || typeof q?.acct !== "string" || !q.acct) return null;
+    const signedIn = q.acct === loginAcct() || (id === "codex" && !loginAcct());
+    if (signedIn) return button(t, "switch-" + id, "Signed in", () => {}, null, true);
+    return button(t, "switch-" + id, view.codexSwitchBusy === id ? "Switching…" : "Use this account", cx => {
+      if (checking() || view.codexSwitchBusy) return;
+      view.codexSwitchBusy = id;
+      view.codexSwitchError = null;
+      cx.notify();
+      cx.spawn(async (cx) => {
+        try {
+          const result = await exec("node", [`${appHome()}/mods/agent-usage/codex-switch.mjs`, "--acct", q.acct], { timeout: 15000 });
+          let doc = null;
+          try { doc = JSON.parse(result.stdout || ""); } catch { doc = null; }
+          if (result.code !== 0 || doc?.ok !== true) throw new Error(typeof doc?.error === "string" ? doc.error : "Could not switch the Codex account.");
+          view.codexSwitchNote = "Codex now uses this account. Restart open Codex sessions.";
+        } catch (error) {
+          view.codexSwitchError = String(error?.message ?? error);
+        } finally {
+          view.codexSwitchBusy = null;
+          cx.notify();
+        }
+      });
+    });
+  };
   const setupLink = (id, label) => button(t, "setup-" + id, label, cx => {
     view.setup = id;
     view.handle?.focus();
@@ -280,8 +306,11 @@ export function subscriptionSettings(view, t, cx) {
     if (a.id === "codex") {
       const sidebar = sidebarVisibility("codex");
       const primary = primaryChoice("codex");
+      const changeAccount = switchChoice("codex", matches[0] ?? { acct: loginAcct() });
+      if (changeAccount) actions.push(changeAccount);
       if (sidebar) actions.push(sidebar);
       if (primary) actions.push(primary);
+      actions.push(labeledSwitch(t, "codex-emails", "Emails", "Show the email of each Codex account", shared(HIDE_CODEX_EMAILS) !== true && shared("names.hidden") !== true, () => setShared(HIDE_CODEX_EMAILS, shared(HIDE_CODEX_EMAILS) !== true)));
     }
     subs.child(row(t, accountName(prefs.names, known.get(a.id)) ? name(a.id) : online?.name ?? a.name, detail, controls(actions), a.id, failed));
     if (a.id === "claude" && view.helpers?.claudeOnline !== false) for (const { id } of prefs.claudeSources) {
@@ -345,6 +374,8 @@ export function subscriptionSettings(view, t, cx) {
       if (!dest && !auto && q.provider === "codex") {
         const sidebar = sidebarVisibility(id);
         const primary = primaryChoice(id);
+        const changeAccount = switchChoice(id, q);
+        if (changeAccount) actions.push(changeAccount);
         if (sidebar) actions.push(sidebar);
         if (primary) actions.push(primary);
       }
@@ -364,6 +395,8 @@ export function subscriptionSettings(view, t, cx) {
       accounts.child(row(t, sourceName(id), `${association} · ${state}`, controls(actions), id));
     }
   }
+  if (view.codexSwitchError) content.child(caption(t, view.codexSwitchError, t.ansi1));
+  else if (view.codexSwitchNote) content.child(caption(t, view.codexSwitchNote));
   return content.child(subs).child(ompCard(t)).child(accounts).child(localSetup(view, t));
 }
 

@@ -12,6 +12,10 @@ const claudeEnabled = shared => shared(CLAUDE_QUOTA_NETWORK) === true && agentOn
 export const CODEX_SOURCES = "agent-usage.codexSources";
 export const CODEX_PRIMARY = "agent-usage.codexPrimary";
 export const SIDEBAR_HIDDEN = "agent-usage.sidebarHidden";
+// Sidebar display. On unless literal false: Copilot Chat and Completions, and the forecast footer.
+export const SIDEBAR_COPILOT_FREE = "agent-usage.sidebarCopilotFree";
+export const SIDEBAR_FORECAST = "agent-usage.sidebarForecast";
+export const HIDE_CODEX_EMAILS = "agent-usage.hideCodexEmails";
 const codexEnabled = shared => shared(CODEX_QUOTA_NETWORK) === true && agentOn(shared, "codex");
 // The owner's names for accounts, by account key (accountReader()).
 const NAME_MOST = 24;
@@ -56,6 +60,8 @@ export function quotaPrefs(shared) {
     // No saved choice: the signed-in Codex row is primary. Documented in docs/usage.md.
     codexPrimary: typeof shared(CODEX_PRIMARY) === "string" ? shared(CODEX_PRIMARY) : "codex",
     sidebarHidden: shared(SIDEBAR_HIDDEN) ?? {},
+    sidebarCopilotFree: shared(SIDEBAR_COPILOT_FREE) !== false,
+    sidebarForecast: shared(SIDEBAR_FORECAST) !== false,
   };
 }
 

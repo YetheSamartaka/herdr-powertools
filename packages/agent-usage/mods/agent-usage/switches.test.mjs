@@ -8,7 +8,7 @@ import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 import { AGENTS, AGENT_IDS, CLAUDE_QUOTA_NETWORK, COLLECT_DEVCONTAINERS, QUOTA_AGENTS, QUOTA_AGENT_IDS, agentKey, agentOf, agentsOn, quotaAgentsOn } from "./usage-agents.js";
 import * as reduce from "./reduce.js";
 import { HOUR_MS, WEEK_MS } from "./pace.js";
-import { byDanger, limitBlock, verdict, widgetRows } from "./limits.js";
+import { byDanger, limitBlock, verdict, widgetRows, widgetForecast } from "./limits.js";
 import * as rules from "./model-rules.js";
 import { beginCheck, beginClaudeCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, rowNames, visibleAgy, linkedViewAt, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow, withCodexLogin } from "./subscriptions.js";
 
@@ -23,7 +23,7 @@ test("the widget applies switches on redraw and ignores a poll for the old selec
       mistral: { ...week, start: now - 3 * WEEK_MS }, agy: { gemini: { label: "Agy Gemini", at: now, week } } },
     "agent-usage.agyQuotaNetwork": true, "agent-usage.mistralQuotaNetwork": true };
   const shared = key => state[key];
-  const mod = view(source("glance.js"), { layoutOptions: () => ({}), shared, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, checking: () => true, app: () => ({ active: true }), AGENTS, quotaAgentsOn, quotaPrefs, widgetRows, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin,
+  const mod = view(source("glance.js"), { layoutOptions: () => ({}), shared, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, checking: () => true, app: () => ({ active: true }), AGENTS, quotaAgentsOn, quotaPrefs, widgetRows, widgetForecast, SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin,
     theme: () => ({}), layout: () => null });
   mod.init(cx, "side");
   mod.side = (_t, rows) => rows.map(r => r.agent.split(":")[0]);

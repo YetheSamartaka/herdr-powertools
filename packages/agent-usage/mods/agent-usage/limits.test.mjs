@@ -127,6 +127,26 @@ test('words for spans', () => {
   assert.equal(L.span(3 * DAY + 19 * H + 5 * 60_000), '3d 19h');
 });
 
+test('the widget figures show five-hour and weekly percentages, or a monthly M', () => {
+  const week = (pct) => ({ pct, resets, at: now });
+  const five = { pct: 12, resets: now + 2 * H, windowMs: 5 * H };
+  const both = L.widgetRows({ ...week(40), fiveHour: five }, { week: week(18), short: { ...five, pct: 7 } }, now);
+  assert.deepEqual(both.map((r) => r.figures), ['12% 5h, 40% W', '7% 5h, 18% W']);
+  const monthly = L.widgetRows(null, null, now, { pct: 42, resets, start: now - 20 * DAY, at: now });
+  assert.equal(monthly[0].figures, '42% M');
+  assert.equal(monthly[0].label, 'Copilot');
+  assert.deepEqual(both.map((r) => [r.fivePct, r.weekPct, r.monthPct]), [[12, 40, null], [7, 18, null]]);
+  assert.deepEqual([monthly[0].fivePct, monthly[0].weekPct, monthly[0].monthPct], [null, null, 42]);
+});
+
+test('saved Codex accounts sit with the Codex row', () => {
+  const week = (pct) => ({ pct, resets, at: now });
+  const quota = { v: 1, source: 'vscode', provider: 'codex', account: 'personal', label: 'Codex · Personal', at: now, week: week(16) };
+  const agy = { gemini: { label: 'Agy Gemini', at: now, week: week(76) } };
+  const rows = L.widgetRows(week(47), { week: week(10) }, now, null, agy, [quota], { online: true });
+  assert.deepEqual(rows.map((r) => r.agent), ['claude', 'codex', quotaId(quota), 'agy:gemini']);
+});
+
 test('each widget row speaks for its own most urgent window', () => {
   const week = (pct) => ({ pct, resets, at: now });
   const rows = L.widgetRows(week(100), { week: { ...week(70), samples: [[now - H, 60]] } }, now);
@@ -137,7 +157,7 @@ test('each widget row speaks for its own most urgent window', () => {
   const five = { pct: 100, resets: now + 2 * H, windowMs: 5 * H };
   const mixed = L.widgetRows({ ...week(20), at: now - 7 * H }, { week: week(20), short: five }, now);
   assert.match(mixed[0].words, /^20% used as of /);
-  assert.equal(mixed[1].label, 'Codex 5h');
+  assert.equal(mixed[1].label, 'Codex');
   assert.equal(mixed[1].words, 'dry until today 13:00');
   assert.ok(!mixed[1].old);
   assert.deepEqual(L.widgetRows(null, { week: week(20) }, now).map((r) => r.agent), ['codex']);
@@ -187,8 +207,10 @@ test('Copilot Free prefers Chat and shows live Completions when Chat is missing 
   const balance = (pct, resets, at = now) => ({ pct, resets, start: resets - 30 * DAY, at });
   const chat = balance(14, now + H);
   const completions = balance(0, now + 2 * H, now - 7 * H);
-  const row = (free, time = now) => L.widgetRows(null, null, time, { at: now, pct: null, entitlement: 0, free })[0];
+  const row = (free, time = now) => L.limitRows(null, null, time, { at: now, pct: null, entitlement: 0, free })[0];
   assert.equal(row({ chat, completions }).label, 'Copilot Chat');
+  assert.equal(L.widgetRows(null, null, now, { at: now, pct: null, entitlement: 0, free: { chat, completions } })[0].label, 'Copilot Chat');
+  assert.deepEqual(L.widgetRows(null, null, now, { at: now, pct: null, entitlement: 0, free: { chat, completions } }, null, [], { sidebarCopilotFree: false }), []);
   for (const free of [{ completions }, { chat, completions }]) {
     const active = row(free, chat.resets);
     assert.equal(active.label, 'Copilot Completions');
@@ -206,7 +228,7 @@ test('the widget uses the earliest run-out across agents and within one agent', 
   assert.ok(weekly.pace.projected > short.pace.projected);
   assert.ok(short.pace.runsOutAt < weekly.pace.runsOutAt);
   const rows = L.widgetRows(week, { week, short: five }, now);
-  assert.equal(rows[1].label, 'Codex 5h');
+  assert.equal(rows[1].label, 'Codex');
   assert.equal(L.widgetForecast(rows, null), rows[1]);
   assert.equal(L.widgetForecast(rows, 'claude'), rows[0]);
 });
@@ -232,7 +254,7 @@ test('Agy is opt-in and shares forecasting with local quota sources', () => {
   const agy = { gemini: { ...idle.gemini, fiveHour: { pct: 100, resets: now + 2 * H } } };
   const rows = online => L.widgetRows(null, null, now, null, agy, [], { online });
   assert.deepEqual(rows(false), []);
-  assert.deepEqual(rows(true).map(r => [r.label, r.words]), [['Agy Gemini 5h', 'dry until today 13:00']]);
+  assert.deepEqual(rows(true).map(r => [r.label, r.words]), [['Agy Gemini', 'dry until today 13:00']]);
   const calm = L.widgetRows(week, { week }, now, { ...week, start: resets - 30 * DAY }, idle, [], { online: true });
   assert.equal(calm.length, 4);
   assert.equal(L.widgetForecast(calm, null).words, 'all will last');

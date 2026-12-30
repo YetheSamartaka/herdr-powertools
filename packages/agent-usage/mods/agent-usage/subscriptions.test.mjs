@@ -20,6 +20,30 @@ const claude = { at: now - HOUR_MS, week: { pct: 38, resets }, fiveHour: { pct: 
   weeks: [{ resets: resets - WEEK_MS, peak: 84 }] };
 const prefs = { links: { [id]: "claude" } };
 
+test("Hide names conceals a saved Codex account label", () => {
+  const saved = { v: 1, provider: "codex", source: "vscode", account: "personal-abc123", label: "Codex · Personal",
+    email: "personal@example.com", at: now, week: { pct: 20, resets } };
+  const shown = subscriptionReadings({}, [saved], {}, now);
+  assert.equal(shown[0].name, "Codex · Personal");
+  const hidden = subscriptionReadings({}, [saved], { masked: true }, now);
+  assert.notEqual(hidden[0].name, "Codex · Personal");
+  assert.doesNotMatch(hidden[0].name, /Personal|personal@example.com/);
+});
+
+test("the signed-in saved Codex account joins the built-in row", () => {
+  const login = "a".repeat(64), other = "b".repeat(64);
+  const mine = { v: 1, provider: "codex", source: "vscode", account: "personal-aaaaaa", label: "Codex · Personal",
+    acct: login, at: now, week: { pct: 22, resets }, fiveHour: { pct: 11, resets: now + HOUR_MS } };
+  const work = { v: 1, provider: "codex", source: "vscode", account: "work-bbbbbb", label: "Codex · Work",
+    acct: other, at: now, week: { pct: 40, resets } };
+  const unnamed = subscriptionReadings({ codex: subscriptions.withCodexLogin({ at: now, week: { pct: 18, resets } }, login) }, [mine, work], {}, now);
+  assert.deepEqual(unnamed.map(x => x.id).sort(), ["codex", quotaId(work)].sort());
+  assert.equal(unnamed.find(x => x.id === "codex").week.pct, 22);
+  const alone = subscriptionReadings({ codex: subscriptions.withCodexLogin(null, login) }, [mine, work], {}, now);
+  assert.deepEqual(alone.map(x => x.id).sort(), ["codex", quotaId(work)].sort());
+  assert.equal(alone.find(x => x.id === "codex").week.pct, 22);
+});
+
 test("source, account and provider are separate until explicitly linked", () => {
   const other = { ...pi, account: "other" }, codex = { ...pi, provider: "codex" };
   const rows = subscriptionReadings({ claude }, [pi, other, codex], {}, now);
@@ -553,7 +577,7 @@ test("linked Codex keeps the plan and all native limits of other durations", () 
     const [widget] = limits.widgetRows(null, { at: codex.at, shorts: [short, codex.secondary]
       .map(x => ({ ...x, windowMs: x.windowMinutes * 60000 })) }, now, null, null, [q], { links });
     assert.equal(widget.pct, 100);
-    assert.equal(widget.label, minutes === 60 ? "Codex 1h" : "Codex 1d");
+    assert.equal(widget.label, "Codex");
   }
 });
 
@@ -618,7 +642,9 @@ test("explicit Copilot links select Free balances independently with original pr
   assert.equal(merge().chat.at, cache.at);
   assert.equal(merge().completions.remaining, 120);
   assert.equal(merge().completions.at, now);
-  assert.equal(limits.widgetRows(null, null, now, cache, null, [], opts, [cli])[0].source, "Cache");
+  assert.equal(limits.limitRows(null, null, now, cache, null, [], opts, [cli])[0].source, "Cache");
+  assert.equal(limits.widgetRows(null, null, now, cache, null, [], opts, [cli])[0].label, "Copilot Chat");
+  assert.deepEqual(limits.widgetRows(null, null, now, cache, null, [], { ...opts, sidebarCopilotFree: false }, [cli]), []);
 });
 
 test("a linked premium reading keeps live Free balances and their original source until reset", () => {
@@ -634,13 +660,17 @@ test("a linked premium reading keeps live Free balances and their original sourc
   assert.equal(view.free.completions.at, chat.at);
   const row = time => limits.widgetRows(null, null, time, cache, null, [], opts, [cli])[0];
   assert.equal(row(now).label, "Copilot Chat");
-  assert.equal(row(now + 60_000).label, "Copilot Completions");
+  assert.equal(limits.widgetRows(null, null, now, cache, null, [], { ...opts, sidebarCopilotFree: false }, [cli])[0].label, "Copilot");
+  assert.equal(limits.widgetRows(null, null, now, cache, null, [], { ...opts, sidebarCopilotFree: false }, [cli])[0].figures, "42% M");
+  assert.equal(limits.limitRows(null, null, now, cache, null, [], opts, [cli])[0].label, "Copilot Chat");
   assert.equal(row(now + 120_000).pct, 42);
   assert.equal(subscriptions.copilotReadings(cache, [cli], { copilotOnline: true }, now)[1].free, undefined);
   const freeOnly = { ...cache, at: now + 1, resets: chat.resets, pct: null };
   assert.equal(subscriptions.copilotReadings(freeOnly, [cli], opts, now)[0].pct, 42);
   const unlimited = [{ at: now, unlimited: true }];
   assert.equal(limits.widgetRows(null, null, now, cache, null, [], opts, unlimited)[0].label, "Copilot Chat");
+  assert.deepEqual(limits.widgetRows(null, null, now, cache, null, [], { ...opts, sidebarCopilotFree: false }, unlimited), []);
+  assert.equal(limits.limitRows(null, null, now, cache, null, [], opts, unlimited)[0].label, "Copilot Chat");
   assert.deepEqual(limits.widgetRows(null, null, now + 120_000, cache, null, [], opts, unlimited), []);
 });
 

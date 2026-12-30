@@ -20,7 +20,7 @@ In Collection, offer **Simple mode**, off by default. Keep the widget and open a
 
 By default, click the widget or press Cmd+Shift+U to open the dashboard. Use 1 through 4 for 24 hours, 7 days, 30 days or all history. Click a project row to filter or its linked name to open the space. Let Tab reach the rulers, the project rows, the busy rows of **Burning now** and everything that folds, where Enter and Space do what a click does. Press R to refresh and H to disguise names. Escape clears a filter before closing.
 
-Show the next forecast to run dry in the widget footer. Keep exhausted bars at 100%. When several limits on one subscription are exhausted, show the latest reset. Leave the forecast blank if all are dry. Hover a row to preview its reading and restore the summary on exit. When all readings are fresh, comfortable and without a surge, use “both will last” or “all will last”. Keep the refresh button at the right. Only working agents increase the count in the dashboard’s header and shorten its refresh interval.
+Show each row’s five-hour and weekly percentages as `47% 5h, 82% W`, or the monthly percentage with an M. Copilot Chat and the forecast footer are Collection settings, on unless turned off. Hover a row to preview its reading. Only working agents increase the count in the dashboard’s header and shorten its refresh interval.
 
 Start all machines together and give each 120 seconds including remote setup. On first load, show local figures as soon as possible and add replies as they arrive. Mark totals **Partial** while waiting. On refresh, keep the previous compatible figures visible. Mark timed-out machines unreachable and offer **Try again** for a local failure. Ignore late replies. Save and publish only the final figures.
 

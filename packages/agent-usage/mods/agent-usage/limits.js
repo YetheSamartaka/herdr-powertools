@@ -10,7 +10,7 @@
 //   short()      the sidebar widget's few words
 
 import { activeTime, forecast, verdict as gauge, burn, BURN_KEEP_MS, formatBudget, formatRate, WEEK_MS, HOUR_MS, localMidnight, MONTH_MAX_DAYS } from "./pace.js";
-import { pollReadings } from "./subscriptions.js";
+import { pollReadings, codexAccountRow } from "./subscriptions.js";
 
 const DAY_MS = 86_400_000;
 // A window longer than a week is Copilot's month: pace.js counts its days as far as it goes.
@@ -258,16 +258,17 @@ export function short(b, now) {
 // Turn the lightweight polls into the same subscription inputs as the panel. Keep the
 // native readings separate so changing a link never replaces an agent's own reading.
 export function widgetRows(claude, codex, now, copilot = null, agy = null, quotas = [], prefs, online = [], mistral = null) {
-  return subscriptionRows(pollReadings(claude, codex, now, copilot, agy, quotas, prefs, online, mistral), now, false, prefs?.schedule);
+  return subscriptionRows(pollReadings(claude, codex, now, copilot, agy, quotas, prefs, online, mistral), now, false, prefs);
 }
 
 // Both views use the same live windows, pace and stale-reading rules. The
 // sidebar picks one per subscription. The compact list keeps all of them.
 export function limitRows(claude, codex, now, copilot = null, agy = null, quotas = [], prefs, online = [], mistral = null) {
-  return subscriptionRows(pollReadings(claude, codex, now, copilot, agy, quotas, prefs, online, mistral), now, true, prefs?.schedule);
+  return subscriptionRows(pollReadings(claude, codex, now, copilot, agy, quotas, prefs, online, mistral), now, true, prefs);
 }
 
-function subscriptionRows(subscriptions, now, all, schedule) {
+function subscriptionRows(subscriptions, now, all, prefs) {
+  const schedule = prefs?.schedule;
   const blocks = [];
   const expired = new Map();
   const add = (agent, label, x, windowMs, at, source) => {
@@ -288,9 +289,13 @@ function subscriptionRows(subscriptions, now, all, schedule) {
       const completions = q.free?.completions;
       // Free balances reset independently. Prefer Chat, then any live Completions
       // reading. Keep a past reset for "Awaiting reading" when neither is live.
+      // The compact list and dashboard always list Chat and Completions. The sidebar
+      // shows them unless agent-usage.sidebarCopilotFree is false.
       const live = [chat, completions].find(x => x?.pct != null && x.resets > now);
       if (q.unlimited && !live) continue;
-      const preferred = live ?? (q.pct != null ? q : chat ?? completions ?? q);
+      const showFree = all || prefs?.sidebarCopilotFree !== false;
+      const preferred = showFree ? (live ?? (q.pct != null ? q : chat ?? completions ?? q)) : (q.pct != null ? q : null);
+      if (!all && !preferred && !q.week) continue;
       for (const quota of all ? [chat, completions, q] : [preferred]) {
         if (!quota?.resets || (quota.pct == null && quota.start) || (quota === q && q.unlimited)) continue;
         const label = quota === chat ? `${q.name} Chat` : quota === completions ? `${q.name} Completions` : q.name;
@@ -322,11 +327,35 @@ function subscriptionRows(subscriptions, now, all, schedule) {
       const bu = weekly && !stale ? burn(week, at ?? now, now) : null;
       const pct = Math.round(b.pct);
       const words = stale ? `${b.level === "out" ? "dry" : pct + "% used"} as of ${WEEKDAYS[new Date(at).getDay()]} ${clock(at)}` : short(b, now);
-      rows.push({ agent, label, weekly, ...(!weekly && (agent === "copilot" || q.monthly) ? { month: true } : {}), order: ranked.indexOf(item), pct, even: Math.round(b.even * 2) / 2,
+      rows.push({ agent, label: all || label === `${name} Chat` || label === `${name} Completions` ? label : name, weekly, ...(!weekly && (agent === "copilot" || q.monthly) ? { month: true } : {}), order: ranked.indexOf(item), pct, even: Math.round(b.even * 2) / 2,
+        ...(!all && widgetFigureParts(q, now, pct)),
         ...(source && { source, at }), ...(all && { at, resets: b.resets }), level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
     }
   }
-  return rows;
+  return all ? rows : besideCodex(rows);
+}
+
+// Saved Codex accounts follow the signed-in Codex row, instead of trailing the other agents.
+function besideCodex(rows) {
+  const first = rows.findIndex((r) => codexAccountRow(r.agent));
+  if (first < 0) return rows;
+  const grouped = [], extra = [];
+  for (const row of rows) (codexAccountRow(row.agent) ? extra : grouped).push(row);
+  grouped.splice(first, 0, ...extra);
+  return grouped;
+}
+
+// The sidebar shows the five-hour and weekly percentages together. A subscription
+// with neither window shows its monthly percentage and an M.
+function widgetFigureParts(q, now, fallback) {
+  const live = (w) => w?.pct != null && w.resets > now ? Math.round(w.pct) : null;
+  const fivePct = live(q.fiveHour) ?? (q.shorts ?? []).map(live).find((pct) => pct != null) ?? null;
+  const weekPct = live(q.week);
+  const monthPct = fivePct == null && weekPct == null && (q.monthly || q.id === "copilot") ? live(q) : null;
+  const figures = fivePct != null || weekPct != null
+    ? [fivePct != null ? `${fivePct}% 5h` : null, weekPct != null ? `${weekPct}% W` : null].filter(Boolean).join(", ")
+    : monthPct != null ? `${monthPct}% M` : `${fallback}%`;
+  return { figures, fivePct, weekPct, monthPct };
 }
 
 // Hover previews any row. The default forecast only considers rows with quota left.

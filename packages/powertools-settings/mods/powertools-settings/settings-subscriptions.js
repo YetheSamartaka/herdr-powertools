@@ -1,10 +1,23 @@
 import { h_flex, v_flex, InputState } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, home, run, shared, setShared, window as app } from "herdr";
+import { appHome, checking, closeOverlay, exec, home, run, settings, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, OMP_QUOTAS, OMP_QUOTA_NETWORK, ACCOUNT_NAMES, agentOn, agentOf } from "./usage-agents.js";
-import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow } from "./subscriptions.js";
+import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import * as C from "./controls.js";
 import { button, caption, input, pathRow, row, section, toggle } from "./settings-ui.js";
+
+// In WSL mode `exec` runs in Linux, where `sh` is on the PATH and the Windows path means nothing
+// (as in local-run.js). Power Tools Settings has this file too, but neither sh.js nor local-run.js.
+const WSL_SWITCH = `file=$(wslpath -a -u "$1") || exit 1
+case "$file" in /*) ;; *) echo "wslpath did not return an absolute script path" >&2; exit 1 ;; esac
+shift
+exec node "$file" "$@"`;
+
+function runCodexSwitch(acct) {
+  const file = `${appHome()}/mods/agent-usage/codex-switch.mjs`;
+  if (!settings()?.wsl) return exec("node", [file, "--acct", acct], { timeout: 15000 });
+  return exec("sh", ["-c", WSL_SWITCH, "sh", file.replaceAll("/", "\\"), "--acct", acct], { timeout: 15000 });
+}
 
 function change(key, id, value) {
   const next = { ...shared(key) };
@@ -166,11 +179,13 @@ export function subscriptionSettings(view, t, cx) {
   const value = id => agentOn(shared, id) ? limits[id] : null;
   const cache = value("copilot");
   const cacheTarget = copilotTarget(cache);
-  const readings = pollReadings(value("claude"), value("codex"), now, cache, value("agy"), limits.quotas ?? [], { ...prefs, showHidden: true }, cliRows, value("mistral"));
+  const localCodexLogin = typeof limits.codexLogin === "string" && limits.codexLogin ? limits.codexLogin : null;
+  const codexValue = withCodexLogin(value("codex"), localCodexLogin);
+  const readings = pollReadings(value("claude"), codexValue, now, cache, value("agy"), limits.quotas ?? [], { ...prefs, showHidden: true }, cliRows, value("mistral"));
   const sources = new Map([...quotas.map(q => [quotaId(q), q]), ...cliRows.map(q => [cliId(q), q])]);
   const targets = id => isCli(id) ? (cacheTarget ? ["copilot"] : []) : linkTargets(sources.get(id), quotas, prefs.links);
   // The groups both views draw: links, then the same account (subscriptions.js).
-  const native = pollNative(value("claude"), value("codex"), now);
+  const native = pollNative(value("claude"), codexValue, now);
   const groups = sourceGroups(native, quotas, prefs);
   const known = rowAccounts(native, quotas, groups), accountOf = accountReader(native, quotas);
   // Each source says which app it is, also under a name its account has. One with its own row has
@@ -227,10 +242,20 @@ export function subscriptionSettings(view, t, cx) {
     });
   const primaryChoice = id => !codexAccountRow(id) ? null : button(t, "primary-" + id,
     prefs.codexPrimary === id ? "Primary" : "Set primary", () => setShared(CODEX_PRIMARY, id), null, prefs.codexPrimary === id);
-  const loginAcct = () => value("codex")?.acct ?? null;
+  const loginAcct = () => localCodexLogin;
+  const codexRowAcct = () => {
+    const fromNative = typeof value("codex")?.acct === "string" && value("codex").acct ? value("codex").acct : null;
+    const fromSources = [...sources.entries()]
+      .filter(([sid, q]) => groups.get(sid)?.id === "codex" && typeof q?.acct === "string" && q.acct)
+      .map(([, q]) => q.acct);
+    const all = new Set([...(fromNative ? [fromNative] : []), ...fromSources]);
+    if (all.size === 1) return [...all][0];
+    return fromNative ?? loginAcct();
+  };
   const switchChoice = (id, q) => {
     if (!codexAccountRow(id) || typeof q?.acct !== "string" || !q.acct) return null;
-    const signedIn = q.acct === loginAcct() || (id === "codex" && !loginAcct());
+    const login = loginAcct();
+    const signedIn = Boolean(login && q.acct === login);
     if (signedIn) return button(t, "switch-" + id, "Signed in", () => {}, null, true);
     return button(t, "switch-" + id, view.codexSwitchBusy === id ? "Switching…" : "Use this account", cx => {
       if (checking() || view.codexSwitchBusy) return;
@@ -239,10 +264,13 @@ export function subscriptionSettings(view, t, cx) {
       cx.notify();
       cx.spawn(async (cx) => {
         try {
-          const result = await exec("node", [`${appHome()}/mods/agent-usage/codex-switch.mjs`, "--acct", q.acct], { timeout: 15000 });
+          const result = await runCodexSwitch(q.acct);
           let doc = null;
           try { doc = JSON.parse(result.stdout || ""); } catch { doc = null; }
           if (result.code !== 0 || doc?.ok !== true) throw new Error(typeof doc?.error === "string" ? doc.error : "Could not switch the Codex account.");
+          // Track the new local login and wake polling without relabeling existing quota windows.
+          const at = Date.now();
+          setShared(POLL_SOURCES, { ...shared(POLL_SOURCES), codexLogin: q.acct, codexLoginAt: at, codexSwitchAt: at });
           view.codexSwitchNote = "Codex now uses this account. Restart open Codex sessions.";
         } catch (error) {
           view.codexSwitchError = String(error?.message ?? error);
@@ -306,7 +334,7 @@ export function subscriptionSettings(view, t, cx) {
     if (a.id === "codex") {
       const sidebar = sidebarVisibility("codex");
       const primary = primaryChoice("codex");
-      const changeAccount = switchChoice("codex", matches[0] ?? { acct: loginAcct() });
+      const changeAccount = switchChoice("codex", { acct: codexRowAcct() });
       if (changeAccount) actions.push(changeAccount);
       if (sidebar) actions.push(sidebar);
       if (primary) actions.push(primary);
@@ -324,7 +352,7 @@ export function subscriptionSettings(view, t, cx) {
   if (!sources.size) accounts.child(C.message(t, "No additional readings yet. For Pi, send a message after setup. Some replies contain no limits."));
   const sourceName = id => {
     const q = sources.get(id);
-    if (!prefs.masked && typeof q?.email === "string" && q.email.includes("@")) return q.email;
+    if (!prefs.masked && shared(HIDE_CODEX_EMAILS) !== true && typeof q?.email === "string" && q.email.includes("@")) return q.email;
     return name(id);
   };
   const sourceProvider = (id, q) => q?.provider ?? (isCli(id) ? "copilot" : isCodexCli(id) || id.startsWith("q:codex:") || id.startsWith("cli:codex:") ? "codex" : id.startsWith("q:") ? id.split(":")[1] : "other");

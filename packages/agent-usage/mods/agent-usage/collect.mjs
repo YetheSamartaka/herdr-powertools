@@ -4690,6 +4690,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
 
   let rowsOut = null;
   let sessOut = null;
+  let codexLoginOut = null;
   fs.mkdirSync(stateDir, { recursive: true });
   withLock(stateDir, () => {
     const hfile = path.join(stateDir, 'history.json');
@@ -4743,6 +4744,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
     // Read under the lock: a login read before it could undo a newer poll's switch.
     const login = codexHome ? codexLogin(codexHome) : null;
     let lchanged = codexAccount(l, login);
+    codexLoginOut = login ? { acct: login.acct, since: codexFrom(l, login) } : null;
     if (codexLate(l, res.codexReadings, now)) lchanged = true;
     // Readings from before the switch are the account's before, but a container's own by name.
     const own = codexOwn(l.codexAcct, l.codexSince);
@@ -4834,7 +4836,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
       }
     }
   });
-  return { rows: rowsOut, sessions: sessOut, codex };
+  return { rows: rowsOut, sessions: sessOut, codex, codexLogin: codexLoginOut };
 }
 
 // ---------------------------------------------------------------- main
@@ -4903,7 +4905,8 @@ async function main(argv) {
     // (codexFrom()), and a switch is recorded here too, as soon as the widget polls.
     let login = on('codex') && !opt.agyLimits ? codexLogin(home) : null;
     let from = login ? codexFrom(null, login) : null;
-    if (stateDir && (limits || agyLim || login || (quotaDir && exists(quotaDir)))) {
+    const hasCodexIndex = on('codex') && exists(vscodeCodexIndex(home, customHome));
+    if (stateDir && (limits || agyLim || login || (quotaDir && (exists(quotaDir) || hasCodexIndex)))) {
       try {
         fs.mkdirSync(stateDir, { recursive: true });
         withLock(stateDir, () => {
@@ -4976,10 +4979,11 @@ async function main(argv) {
     cpCache, openCode?.sessions, agy?.transcripts, on('mistral') ? col.vibeSessions(sources, stateDir, now) : []);
   const limits = on('claude') ? claudeLimits(home) : null;
   let codex = res.codexLimits;
+  const alone = !stateDir && on('codex') ? codexLogin(home) : null;
+  let fullCodexLogin = alone ? { acct: alone.acct, since: codexFrom(null, alone) } : null;
   if (codex) {
     // Without state, no switch is recorded (history() names the reading otherwise): the login's are
     // the readings since auth.json became what it is, and when the newest is one, only they count.
-    const alone = !stateDir && on('codex') ? codexLogin(home) : null;
     const own = alone && codexOwn(alone.acct, codexFrom(null, alone));
     const named = !!own && own(res.codexNewest);
     if (named && !res.codexReadings.every(own)) {
@@ -5004,8 +5008,10 @@ async function main(argv) {
   let sessions = res.sessions;
   let seen = res.seen;
   if (stateDir) {
-    try { ({ rows, sessions, codex } = history(stateDir, res, limits, codex, now, copilot, agyLim, localQuotas, on('codex') ? home : null)); } catch (e) {
+    try { ({ rows, sessions, codex, codexLogin: fullCodexLogin } = history(stateDir, res, limits, codex, now, copilot, agyLim, localQuotas, on('codex') ? home : null)); } catch (e) {
       process.stderr.write(`collect: history not kept: ${e.message}\n`);
+      const fallback = on('codex') ? codexLogin(home) : null;
+      fullCodexLogin = fallback ? { acct: fallback.acct, since: codexFrom(null, fallback) } : null;
     }
     if (copilot && copilot.at === null && !copilot.months.length) copilot = null;
     try { seen = keepModels(stateDir, res.seen); } catch (e) {
@@ -5059,6 +5065,7 @@ async function main(argv) {
     },
     cacheAt,
     limits: { claude: limits, codex, ...(copilot ? { copilot } : {}), ...(agyLim ? { agy: agyLim } : {}), ...online },
+    ...(fullCodexLogin && { codexLogin: fullCodexLogin }),
     ...printed,
     ...(opt.quotas && on('claude') && isDir(path.join(home, '.claude', 'projects')) && { claudeInstalled: true }),
     rows,

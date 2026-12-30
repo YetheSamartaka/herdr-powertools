@@ -857,3 +857,95 @@ test("a hidden Agy or online Copilot reading alone says the limits are hidden, n
     assert.equal(mod.allHidden, true);
   }
 });
+
+test("a successful signed-out limits poll clears cached codexLoginAcct while collector failure keeps it", async () => {
+  const now = Date.now(), acctA = "a".repeat(64), acctB = "b".repeat(64), resets = now + WEEK_MS;
+  const qA = { v: 1, source: "vscode", provider: "codex", account: "personal-111111", label: "Codex · Personal", acct: acctA, at: now, week: { pct: 10, resets } };
+  const qB = { v: 1, source: "vscode", provider: "codex", account: "work-222222", label: "Codex · Work", acct: acctB, at: now, week: { pct: 40, resets } };
+  let reply = { code: 0, stdout: JSON.stringify({ at: now, quotasAt: now, quotas: [qA, qB], limits: {}, codexLogin: { acct: acctA, since: null } }) };
+  const state = { "agent-usage.claude": false, "agent-usage.copilot": false, [OMP_QUOTAS]: false };
+  const { mod, cx } = widget(state, { exec: async () => reply, sh: async () => ({ code: 0, stdout: "" }), codexLast, codexPick, sampledCodexWeek });
+  await mod.look(cx, true, true);
+  assert.equal(mod.codexLoginAcct, acctA);
+  assert.deepEqual(mod.render(cx).map(r => r.agent), ["codex", quotaId(qB)]);
+  // Collector failure keeps the cached login.
+  reply = { code: 1, stdout: "" };
+  await mod.look(cx, true, true);
+  assert.equal(mod.codexLoginAcct, acctA);
+  // Successful signed-out poll omits codexLogin and clears cached login so both accounts stay independent.
+  reply = { code: 0, stdout: JSON.stringify({ at: now + 1000, quotasAt: now + 1000, quotas: [qA, qB], limits: {} }) };
+  await mod.look(cx, true, true);
+  assert.equal(mod.codexLoginAcct, null);
+  assert.deepEqual(mod.render(cx).map(r => r.agent), [quotaId(qA), quotaId(qB)]);
+});
+
+test("rail shows only urgent percentage while tooltip keeps both window figures, and narrow rows stay within width", () => {
+  const now = Date.now(), resets = now + WEEK_MS;
+  const rows = [
+    { agent: "claude", label: "Claude", pct: 40, fivePct: 12, weekPct: 40, figures: "12% 5h, 40% W", level: "ok", words: "heading for 55%", even: 30, weekly: true },
+    { agent: "q:codex:vscode:work-123456", label: "Codex · VeryLongWorkName", pct: 80, fivePct: 50, weekPct: 80, figures: "50% 5h, 80% W", level: "tight", words: "tight", even: 30, weekly: true },
+  ];
+  const collectText = (node, out = []) => {
+    for (const [m, arg] of node?.calls ?? []) {
+      if (m === "child") {
+        if (typeof arg === "string") out.push(arg);
+        else collectText(arg, out);
+      } else if (m === "children" && Array.isArray(arg)) {
+        for (const c of arg) collectText(c, out);
+      }
+    }
+    return out;
+  };
+  const makeNode = () => {
+    const calls = [];
+    const node = new Proxy({ calls }, { get: (target, method) => {
+      if (method === "calls") return target.calls;
+      return (...args) => {
+        if (method === "when" && args[0]) args[1](node);
+        else calls.push([method, ...args]);
+        return node;
+      };
+    } });
+    return node;
+  };
+  let width = 44;
+  const mod = view(source, {
+    layoutOptions: () => ({}), mergeAgy, codexFiveHour, settingsSources, collectedAt, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, setShared: () => {}, AGENTS, quotaAgentsOn, quotaPrefs, ompFlags, widgetRows, widgetForecast, dur,
+    SIDEBAR_HIDDEN, codexAccountRow, withCodexLogin, appHome: () => "/fixture", checking: () => true, app: () => ({ active: true }), levelColor: (level) => level,
+    div: makeNode, h_flex: makeNode, v_flex: makeNode, agentIcon: makeNode,
+    C: { icon: makeNode, button: makeNode },
+    layout: () => ({ id: "sidebar", size: { px: width }, children: [] }),
+    settings: () => ({ font_family: "Geist Mono" }),
+    theme: () => new Proxy({}, { get: (_, k) => String(k) }),
+    shared: () => undefined,
+  });
+  mod.prefs = quotaPrefs(() => undefined);
+  const rail = mod.rail(mod.theme?.() ?? new Proxy({}, { get: (_, k) => String(k) }), rows);
+  const railTexts = collectText(rail);
+  assert.ok(railTexts.includes("40%"));
+  assert.equal(railTexts.some(s => s.includes("5h")), false);
+  assert.match(mod.tip(rows[0]), /12% 5h, 40% W/);
+
+  // Narrow expanded sidebar widths (160 px and 200 px) never exceed width - 32.
+  const t = new Proxy({}, { get: (_, k) => String(k) });
+  for (const w of [160, 200, 220, 260]) {
+    width = w;
+    const tree = mod.side(t, rows, w);
+    const findRow = (n) => {
+      if (n?.calls?.some(c => c[0] === "id" && c[1] === "usage-row-claude")) return n;
+      for (const [m, arg] of n?.calls ?? []) {
+        if (m === "child" && arg?.calls) { const f = findRow(arg); if (f) return f; }
+      }
+      return null;
+    };
+    const rowNode = findRow(tree);
+    assert.ok(rowNode, `row at ${w}`);
+    const gap = rowNode.calls.find(c => c[0] === "gap")?.[1] ?? 0;
+    const childWidths = rowNode.calls.filter(c => c[0] === "child").map(c => c[1].calls.find(x => x[0] === "w")?.[1] ?? 0);
+    const total = childWidths.reduce((a, b) => a + b, 0) + gap * (childWidths.length - 1);
+    assert.ok(total <= w - 32, `width ${w}: ${total} > ${w - 32}`);
+    // Normal sidebar figures use 12 px.
+    const figNode = rowNode.calls.filter(c => c[0] === "child").at(-1)[1];
+    assert.equal(figNode.calls.find(c => c[0] === "text_size")?.[1], 12);
+  }
+});

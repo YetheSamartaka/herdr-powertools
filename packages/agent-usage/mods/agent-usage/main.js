@@ -47,7 +47,7 @@ import * as C from "./controls.js";
 import { agentIcon } from "./usage-icon.js";
 import Glance, { publishLimits, DASHBOARD_LIMITS } from "./glance.js";
 import * as alias from "./alias.js";
-import { collectorPath, runLocal } from "./local-run.js";
+import { collectorPath, runLocal, runLocalScript } from "./local-run.js";
 import { prepareRemote, runRemote } from "./remote-run.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, rulesSig, seen as seenList } from "./model-rules.js";
 import { AGENTS as AGENT_LIST, AGENT_IDS, QUOTA_AGENT_IDS, agentOf, agentsOn, COLLECT_DEVCONTAINERS, onlineSupport } from "./usage-agents.js";
@@ -63,7 +63,12 @@ const withoutCodex = views => Object.fromEntries(Object.entries(views ?? {}).fil
 // sources are of the visibility they were made under (the snapshot's `hidden`).
 const cliKey = prefs => JSON.stringify([prefs.claudeSources, prefs.codexSources, prefs.hidden]);
 const sameHidden = (snap, prefs) => JSON.stringify(snap?.hidden ?? {}) === JSON.stringify(prefs.hidden);
-const displayName = (id, view) => view?.label ?? AGENTS[id] ?? subscriptionName(id, shared("names.hidden") === true);
+const displayName = (id, view) => {
+  const hidden = shared("names.hidden") === true;
+  if (id.startsWith("agy:")) return view?.label ?? AGENTS[id] ?? subscriptionName(id, hidden);
+  if (hidden && !view?.ownLabel) return AGENTS[id] ?? subscriptionName(id, true);
+  return view?.label ?? AGENTS[id] ?? subscriptionName(id, hidden);
+};
 const SNAPSHOT = () => `${home()}/.local/state/herdr-usage/view.json`;
 const SNAPSHOT_V = 6;
 const collectDevcontainers = () => shared(COLLECT_DEVCONTAINERS) !== false;
@@ -109,8 +114,8 @@ const HEAD_H = 44;
 const HEADLINE_H = 64, STACKED_HEADLINE_H = 112, STACKED_NOTE_H = 52, HEADLINE_ROOM = 30;
 // A ruler: its name row, the bar, the ruler under it; the space between two.
 const NAME_H = 24, BAR_H = 20, TICKS_H = 14, RULER_GAP = 8;
-// Short limits come first, then the week or month. A section caption sits above each group.
-const SECTION_H = 24, FORECAST_CAPTION_H = 20, CODEX_CONTROLS_H = 22;
+// Short limits come first, then the week or month. A section heading sits above each group.
+const SECTION_H = 29, FORECAST_CAPTION_H = 29, CODEX_CONTROLS_H = 22;
 // Limits of the same length share a row two by two while each ruler has PAIR_MIN px.
 const PAIR_GAP = 36, PAIR_MIN = 520;
 const RULER_H = NAME_H + 3 + BAR_H + 3 + TICKS_H;
@@ -745,8 +750,8 @@ export default class Usage extends View {
     // the saved session reading, and the rows that split a linked reading
     // from those the snapshot kept. Never restore an old combined account.
     const w = snap.weeks.codex;
-    const codex = this.data?.codex ?? (snap.codex && { ...snap.codex, weeks: w?.earlier, acct: snap.acct?.codex,
-      week: w?.end ? { pct: w.pct, resets: w.end, samples: w.samples, trail: w.readings, restarts: w.restarts } : null });
+    const codex = withCodexLogin(this.data?.codex ?? (snap.codex && { ...snap.codex, weeks: w?.earlier, acct: snap.acct?.codex,
+      week: w?.end ? { pct: w.pct, resets: w.end, samples: w.samples, trail: w.readings, restarts: w.restarts } : null }), snap.codexLogin);
     const rows = this.data?.rows ?? digestRows(snap.codexRows, "codex");
     Object.assign(this.cliViews, this.codexViewsOf(codex, rows, snap.quotas ?? [], prefs, now, snap.at));
   }
@@ -775,7 +780,8 @@ export default class Usage extends View {
       if (!this.snap) return;
       const live = quotaPrefs(shared);
       if (this.data && !sameHidden(this.snap, live)) {
-        this.snap = { ...this.snap, hidden: live.hidden, imports: importedViews(this.data, this.snap.quotas ?? [], live, this.snap.at) };
+        const dataWithLogin = { ...this.data, codex: withCodexLogin(this.data.codex, this.snap.codexLogin) };
+        this.snap = { ...this.snap, hidden: live.hidden, imports: importedViews(dataWithLogin, this.snap.quotas ?? [], live, this.snap.at) };
       }
       this.buildOnlineViews(this.snap, live);
       this.version++;
@@ -809,7 +815,9 @@ export default class Usage extends View {
       } else weeks[id] = weekView(data, now, id);
     }
     const quotas = docs[0].doc.quotas ?? [];
-    const imports = importedViews({ ...data, codex: withCodexLogin(data.codex, docs[0].doc.codexLogin?.acct) }, quotas, prefs, now);
+    const localCodexLogin = typeof docs[0].doc.codexLogin?.acct === "string" ? docs[0].doc.codexLogin.acct : null;
+    const codexWithLogin = withCodexLogin(data.codex, localCodexLogin);
+    const imports = importedViews({ ...data, codex: codexWithLogin }, quotas, prefs, now);
     const online = prefs.copilotOnline && on.includes("copilot")
       ? docs.filter(({ doc }) => doc.limits?.copilotOnline)
         .map(({ doc, machine }) => ({ ...doc.limits.copilotOnline, machine })) : [];
@@ -829,7 +837,7 @@ export default class Usage extends View {
     const linksCodex = on.includes("codex") && (Object.values(prefs.links).includes("codex") ||
       (Boolean(acct) || !ownReading) && (prefs.codexOnline || quotas.some(codexFile)));
     const codexRows = linksCodex ? windowDigest(data.rows, "codex", now) : null;
-    const codexViews = this.codexViewsOf(data.codex, data.rows, quotas, quotaPrefs(shared), now);
+    const codexViews = this.codexViewsOf(codexWithLogin, data.rows, quotas, quotaPrefs(shared), now);
     const linked = { ...(quotaPrefs(shared).codexSources.length ? withoutCodex(imports) : imports), ...codexViews, ...accounts };
     const drawn = dashboardWeeks(weeks, prefs.online);
     for (const [id, w] of Object.entries(linked)) if (w.split && on.includes(id)) drawn[id] = w;
@@ -868,6 +876,8 @@ export default class Usage extends View {
       quotas, quotasAt: docs[0].doc.quotasAt, imports, hidden: prefs.hidden, online, scanAt: t0, cacheAt: docs[0].doc.cacheAt, accounts, links: prefs.links, claudeInstalled: docs[0].doc.claudeInstalled === true,
       // The built-in rows' account digests, for the widget and for Codex's online readings to merge by.
       acct: { claude: data.claude?.acct, codex: acct, ...(data.claude?.plan && { claudePlan: data.claude.plan }) },
+      // Local Codex login digest stays separate from the selected quota reading's account (which may be remote).
+      codexLogin: localCodexLogin,
       codex: lx ? { at: lx.at, plan: lx.plan ?? null, primary: lx.primary ?? null, secondary: lx.secondary ?? null } : null,
       ...(codexRows && { codexRows }),
       ranges, year, projects, machines: status,
@@ -1184,6 +1194,17 @@ export default class Usage extends View {
     for (const id of Object.keys(weeks)) {
       if (id === "mistral" && !prefs.mistralOnline) { delete weeks[id]; continue; }
       weeks[id] = linkedViewAt(weeks[id], wallTime);
+      if (!id.startsWith("agy:") && weeks[id]?.label) {
+        if (prefs.masked) {
+          const { label: _raw, ownLabel: _own, ...rest } = weeks[id];
+          weeks[id] = rest;
+        } else {
+          const q = (s?.quotas ?? []).find((item) => quotaId(item) === id);
+          if (q?.label && weeks[id].label === subscriptionName(id, true)) {
+            weeks[id] = { ...weeks[id], label: q.label };
+          }
+        }
+      }
     }
     // The owner's names for the accounts, as the sidebar shows them. An expired week or a
     // five-hour window alone is still a reading: it keeps the row from taking a source's account
@@ -1193,12 +1214,12 @@ export default class Usage extends View {
       return { acct: s?.acct?.[id], week: { pct }, fiveHour: w?.fiveHour };
     };
     const native = { claude: { ...own("claude"), plan: s?.acct?.claudePlan },
-      codex: { ...own("codex"), primary: s?.codex?.primary, secondary: s?.codex?.secondary } };
+      codex: withCodexLogin({ ...own("codex"), primary: s?.codex?.primary, secondary: s?.codex?.secondary }, s?.codexLogin) };
     for (const [id, label] of rowNames(native, [...(s?.quotas ?? []), ...prefs.codexSources], prefs)) {
       // The online check names no account, so its view in Claude's row takes no name. A file can be
       // that row's account while its view is missing: a restored snapshot keeps the imports as they
       // were grouped, so a source shown again since joins the row only after a scan.
-      if (weeks[id] && !(id === "claude" && cli?.claude)) weeks[id] = { ...weeks[id], label };
+      if (weeks[id] && !(id === "claude" && cli?.claude)) weeks[id] = { ...weeks[id], label, ownLabel: true };
     }
     const ids = Object.keys(weeks);
     const lx = weeks.codex ? s?.codex : null;
@@ -1308,15 +1329,45 @@ export default class Usage extends View {
     setShared(SIDEBAR_HIDDEN, next);
   }
 
-  // The digest of a Codex row. The signed-in account is the built-in row; the others keep theirs.
+  // Local Codex login digest on this computer, kept separate from the selected reading's account
+  // (which may belong to a connected machine) so switching and "Signed in" stay accurate.
+  localCodexLogin() {
+    let bestAt = -1, bestAcct = null;
+    if (this.snap && this.snap.codexLogin !== undefined) {
+      bestAt = this.snap.at ?? 0;
+      bestAcct = typeof this.snap.codexLogin === "string" && this.snap.codexLogin ? this.snap.codexLogin : null;
+    }
+    const poll = shared(POLL_SOURCES);
+    if (poll?.codexLoginAt != null && poll.codexLoginAt >= bestAt) {
+      bestAt = poll.codexLoginAt;
+      bestAcct = typeof poll.codexLogin === "string" && poll.codexLogin ? poll.codexLogin : null;
+    }
+    if (this.switchedCodex && this.switchedCodex.at >= bestAt) {
+      bestAcct = this.switchedCodex.acct;
+    }
+    return bestAcct;
+  }
+
+  // The digest of a Codex row. The built-in row keeps its reading's account (or merged saved
+  // account when there is no native reading); saved-account rows keep theirs.
   codexRowAcct(id) {
-    if (id === "codex") return this.snap?.acct?.codex ?? this.reading().weeks.codex?.acct ?? null;
+    if (id === "codex") {
+      if (typeof this.snap?.acct?.codex === "string" && this.snap.acct.codex) return this.snap.acct.codex;
+      const fromWeek = this.reading().weeks.codex?.acct;
+      if (typeof fromWeek === "string" && fromWeek) return fromWeek;
+      const saved = (this.snap?.quotas ?? []).filter((item) => item?.provider === "codex" && typeof item.acct === "string" && item.acct);
+      const local = this.localCodexLogin();
+      if (local && saved.some((item) => item.acct === local)) return local;
+      const unique = new Set(saved.map((item) => item.acct));
+      if (unique.size === 1) return [...unique][0];
+      return local;
+    }
     const quota = (this.snap?.quotas ?? []).find((item) => quotaId(item) === id);
     return typeof quota?.acct === "string" && quota.acct ? quota.acct : null;
   }
 
   signedInCodex(id) {
-    const acct = this.codexRowAcct(id), login = this.snap?.acct?.codex;
+    const acct = this.codexRowAcct(id), login = this.localCodexLogin();
     return Boolean(acct && login && acct === login);
   }
 
@@ -1330,13 +1381,16 @@ export default class Usage extends View {
     this.switchError = null;
     cx.notify();
     try {
-      const file = `${appHome()}/mods/agent-usage/codex-switch.mjs`;
-      const result = await exec("node", [file, "--acct", acct], { timeout: 15000 });
+      const result = await runLocalScript("codex-switch.mjs", ["--acct", acct], 15000);
       let doc = null;
       try { doc = JSON.parse(result.stdout || ""); } catch { doc = null; }
       if (result.code !== 0 || doc?.ok !== true) throw new Error(typeof doc?.error === "string" ? doc.error : "Could not switch the Codex account.");
-      if (this.snap?.acct) this.snap = { ...this.snap, acct: { ...this.snap.acct, codex: acct } };
+      // Update separate local login state without reassigning the previous account's readings.
+      const at = Date.now();
+      this.switchedCodex = { acct, at };
+      setShared(POLL_SOURCES, { ...shared(POLL_SOURCES), codexLogin: acct, codexLoginAt: at, codexSwitchAt: at });
       this.switchNote = "Codex now uses this account. Restart open Codex sessions.";
+      cx.notify();
       await this.collect(cx);
     } catch (error) {
       this.switchError = String(error?.message ?? error);
@@ -1458,7 +1512,7 @@ export default class Usage extends View {
       return lay.stackNotes ? note : note.flex_1();
     };
     return v_flex().flex_none()
-      .child(div().px(PAD).h(FORECAST_CAPTION_H).flex_none().text_size(LABEL).font_semibold().text_color(t.muted).child("When they run dry"))
+      .child(div().px(PAD).h(FORECAST_CAPTION_H).flex_none().child(div().px(2).pb(8).text_size(BODY).font_semibold().text_color(t.muted).child("When they run dry")))
       .child(row.children(notes.map(draw)));
   }
 
@@ -1482,8 +1536,8 @@ export default class Usage extends View {
     const paired = Boolean(half) && (half >= PAIR_MIN);
     let drawn = 0;
     for (const section of this.rulerSections(W)) {
-      el.child(h_flex().h(SECTION_H).flex_none().mt(drawn ? 8 : 2).items_center().gap(10)
-        .child(div().flex_none().text_size(LABEL).font_semibold().text_color(t.muted).child(section.title))
+      el.child(h_flex().h(SECTION_H).flex_none().mt(drawn ? 8 : 2).px(2).pb(8).items_center().gap(10)
+        .child(div().flex_none().text_size(BODY).font_semibold().text_color(t.muted).child(section.title))
         .child(div().flex_1().h(1).bg(t.border)));
       section.rows.forEach((row, i) => {
         const block = (r, width, quiet = false) => {

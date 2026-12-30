@@ -280,7 +280,7 @@ function subscriptionRows(subscriptions, now, all, prefs) {
     const [rank, projection] = danger(b);
     // Show the last reset among exhausted limits and the first projected run-out otherwise.
     const priority = b.level === "out" ? b.resets : b.pace?.runsOutAt ? -b.pace.runsOutAt : projection;
-    blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b, rank, priority, at, source });
+    blocks.push({ agent, label, weekly: windowMs === WEEK_MS, b, rank, priority, at, source, quota: x });
   };
   for (const q of subscriptions) {
     if (q.id === "copilot" || q.monthly) {
@@ -328,7 +328,7 @@ function subscriptionRows(subscriptions, now, all, prefs) {
       const pct = Math.round(b.pct);
       const words = stale ? `${b.level === "out" ? "dry" : pct + "% used"} as of ${WEEKDAYS[new Date(at).getDay()]} ${clock(at)}` : short(b, now);
       rows.push({ agent, label: all || label === `${name} Chat` || label === `${name} Completions` ? label : name, weekly, ...(!weekly && (agent === "copilot" || q.monthly) ? { month: true } : {}), order: ranked.indexOf(item), pct, even: Math.round(b.even * 2) / 2,
-        ...(!all && widgetFigureParts(q, now, pct)),
+        ...(!all && widgetFigureParts(q, now, pct, item.quota)),
         ...(source && { source, at }), ...(all && { at, resets: b.resets }), level: b.level, old: stale, words, rate: bu ? `${formatRate(bu.perHour)}%/h` : null });
     }
   }
@@ -345,17 +345,22 @@ function besideCodex(rows) {
   return grouped;
 }
 
-// The sidebar shows the five-hour and weekly percentages together. A subscription
-// with neither window shows its monthly percentage and an M.
-function widgetFigureParts(q, now, fallback) {
+// The sidebar shows the five-hour (or other short duration) and weekly percentages together.
+// A subscription with neither window shows the selected monthly balance with an M.
+function widgetFigureParts(q, now, fallback, selected = q) {
+  const FIVE_HOURS = 5 * HOUR_MS;
   const live = (w) => w?.pct != null && w.resets > now ? Math.round(w.pct) : null;
-  const fivePct = live(q.fiveHour) ?? (q.shorts ?? []).map(live).find((pct) => pct != null) ?? null;
+  const liveFive = (w) => w && (w.windowMs ?? FIVE_HOURS) === FIVE_HOURS ? live(w) : null;
+  const fivePct = liveFive(q.fiveHour) ?? (q.shorts ?? []).map(liveFive).find((pct) => pct != null) ?? null;
+  const otherShort = fivePct == null ? (q.shorts ?? []).find((w) => live(w) != null && w.windowMs > 0) : null;
+  const shortPct = fivePct ?? (otherShort ? live(otherShort) : null);
+  const shortUnit = fivePct != null ? "5h" : otherShort ? dur(otherShort.windowMs) : null;
   const weekPct = live(q.week);
-  const monthPct = fivePct == null && weekPct == null && (q.monthly || q.id === "copilot") ? live(q) : null;
-  const figures = fivePct != null || weekPct != null
-    ? [fivePct != null ? `${fivePct}% 5h` : null, weekPct != null ? `${weekPct}% W` : null].filter(Boolean).join(", ")
+  const monthPct = shortPct == null && weekPct == null && (q.monthly || q.id === "copilot") ? live(selected ?? q) : null;
+  const figures = shortPct != null || weekPct != null
+    ? [shortPct != null ? `${shortPct}% ${shortUnit}` : null, weekPct != null ? `${weekPct}% W` : null].filter(Boolean).join(", ")
     : monthPct != null ? `${monthPct}% M` : `${fallback}%`;
-  return { figures, fivePct, weekPct, monthPct };
+  return { figures, fivePct, ...(otherShort && { shortPct, shortUnit }), weekPct, monthPct };
 }
 
 // Hover previews any row. The default forecast only considers rows with quota left.

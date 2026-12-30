@@ -338,3 +338,34 @@ test('idle sources can confirm a drop hours later while an old poll cannot overw
   assert.deepEqual(after.restarts, [[now + 10 * minute, 60]]);
   assert.deepEqual(after.samples, [[now + 250 * minute, 7]]);
 });
+
+test('index-only Codex quota polls save history without a quotas directory, and full collections expose codexLogin', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-index-only-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const state = path.join(home, 'history');
+  const dir = process.platform === 'win32'
+    ? path.join(home, 'AppData', 'Roaming', 'Code', 'User', 'globalStorage', 'wannanbigpig.codex-accounts-manager')
+    : process.platform === 'darwin'
+      ? path.join(home, 'Library', 'Application Support', 'Code', 'User', 'globalStorage', 'wannanbigpig.codex-accounts-manager')
+      : path.join(home, '.config', 'Code', 'User', 'globalStorage', 'wannanbigpig.codex-accounts-manager');
+  fs.mkdirSync(dir, { recursive: true });
+  const weekReset = Math.floor((now + 2 * day) / 1000);
+  fs.writeFileSync(path.join(dir, 'accounts-index.json'), JSON.stringify({
+    accounts: [
+      { id: 'codex_one', accountId: 'acct-one', accountName: 'Personal', email: 'personal@example.com', lastQuotaAt: now,
+        quotaSummary: { weeklyPercentage: 70, weeklyResetTime: weekReset, weeklyWindowPresent: true, hourlyWindowPresent: false } },
+    ],
+  }));
+  // No quotas/ directory, no Claude cache, no Codex auth.json: index-only poll still persists limits.json.
+  const poll = JSON.parse(execFileSync(process.execPath, [collector, '--home', home, '--now', String(now), '--state', state,
+    '--no-devcontainers', '--no-rg', '--limits'], { encoding: 'utf8' }));
+  assert.equal(poll.quotas.length, 1);
+  assert.equal(fs.existsSync(path.join(state, 'limits.json')), true);
+  // Adding ~/.codex/auth.json makes full collection emit codexLogin alongside quotas.
+  fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.codex', 'auth.json'), JSON.stringify({ tokens: { account_id: 'acct-one' } }));
+  const full = JSON.parse(execFileSync(process.execPath, [collector, '--home', home, '--now', String(now + minute), '--state', state,
+    '--no-devcontainers', '--no-rg'], { encoding: 'utf8' }));
+  assert.equal(typeof full.codexLogin?.acct, 'string');
+  assert.equal(full.codexLogin.acct, poll.quotas[0].acct);
+});

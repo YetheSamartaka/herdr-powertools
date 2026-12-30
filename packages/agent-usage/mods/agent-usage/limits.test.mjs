@@ -317,3 +317,21 @@ test("compact limits honor links, privacy, short durations, zeroes and independe
   assert.doesNotMatch(rows({ masked: true }).at(-1).label, /private/);
   assert.match(rows({}).at(-1).label, /private/);
 });
+
+test("widget figures use the selected Copilot Free balance and preserve non-five-hour short durations", () => {
+  const start = now - DAY;
+  const chat = { pct: 25, at: now, start, resets: now + 29 * DAY };
+  const copilot = { pct: 42, at: now, start, resets: now + 29 * DAY, free: { chat } };
+  const [copilotRow] = L.widgetRows(null, null, now, copilot);
+  assert.equal(copilotRow.label, "Copilot Chat");
+  assert.equal(copilotRow.pct, 25);
+  assert.equal(copilotRow.figures, "25% M");
+  assert.equal(copilotRow.monthPct, 25);
+
+  const codexOneHour = { shorts: [{ windowMs: H, resets: now + 30 * 60_000, pct: 70, at: now }] };
+  const [codexRow] = L.widgetRows(null, codexOneHour, now);
+  assert.equal(codexRow.fivePct, null);
+  assert.equal(codexRow.shortPct, 70);
+  assert.equal(codexRow.shortUnit, "1h");
+  assert.equal(codexRow.figures, "70% 1h");
+});

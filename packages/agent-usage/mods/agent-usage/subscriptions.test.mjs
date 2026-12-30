@@ -30,18 +30,25 @@ test("Hide names conceals a saved Codex account label", () => {
   assert.doesNotMatch(hidden[0].name, /Personal|personal@example.com/);
 });
 
-test("the signed-in saved Codex account joins the built-in row", () => {
+test("the signed-in saved Codex account joins the built-in row when provenance matches or no native reading exists", () => {
   const login = "a".repeat(64), other = "b".repeat(64);
   const mine = { v: 1, provider: "codex", source: "vscode", account: "personal-aaaaaa", label: "Codex · Personal",
     acct: login, at: now, week: { pct: 22, resets }, fiveHour: { pct: 11, resets: now + HOUR_MS } };
   const work = { v: 1, provider: "codex", source: "vscode", account: "work-bbbbbb", label: "Codex · Work",
     acct: other, at: now, week: { pct: 40, resets } };
-  const unnamed = subscriptionReadings({ codex: subscriptions.withCodexLogin({ at: now, week: { pct: 18, resets } }, login) }, [mine, work], {}, now);
-  assert.deepEqual(unnamed.map(x => x.id).sort(), ["codex", quotaId(work)].sort());
-  assert.equal(unnamed.find(x => x.id === "codex").week.pct, 22);
+  // Proven native reading joins the matching saved account.
+  const proven = subscriptionReadings({ codex: subscriptions.withCodexLogin({ at: now, acct: login, week: { pct: 18, resets } }, login) }, [mine, work], {}, now);
+  assert.deepEqual(proven.map(x => x.id).sort(), ["codex", quotaId(work)].sort());
+  assert.equal(proven.find(x => x.id === "codex").week.pct, 22);
+  // Absent native reading uses the local login as an identity-only stand-in so the signed-in saved account joins Codex.
   const alone = subscriptionReadings({ codex: subscriptions.withCodexLogin(null, login) }, [mine, work], {}, now);
   assert.deepEqual(alone.map(x => x.id).sort(), ["codex", quotaId(work)].sort());
   assert.equal(alone.find(x => x.id === "codex").week.pct, 22);
+  // Existing anonymous native reading keeps no account identity and is never merged with the signed-in saved account.
+  const anonymous = subscriptionReadings({ codex: subscriptions.withCodexLogin({ at: now, week: { pct: 80, resets } }, login) }, [mine, work], {}, now);
+  assert.deepEqual(anonymous.map(x => x.id).sort(), ["codex", quotaId(mine), quotaId(work)].sort());
+  assert.equal(anonymous.find(x => x.id === "codex").week.pct, 80);
+  assert.equal(anonymous.find(x => x.id === quotaId(mine)).week.pct, 22);
 });
 
 test("source, account and provider are separate until explicitly linked", () => {
@@ -2019,4 +2026,134 @@ test("Settings and the poll see Codex's own five-hour reading alike", () => {
   const { details, draw } = settingsPanel(state);
   draw();
   assert.doesNotMatch(details.get(subscriptions.subscriptionName(quotaId(omp))), /Merged automatically/);
+});
+
+test("withCodexLogin seeds absent readings but never stamps an existing anonymous reading", () => {
+  const loginA = acct(1), weekAnon = { pct: 80, resets, at: now - 1000 };
+  const savedA = { v: 1, source: "vscode", provider: "codex", account: "personal-111111", label: "Codex · Personal", acct: loginA, at: now, week: { pct: 10, resets } };
+  // Absent native reading: identity-only stand-in merges the signed-in saved account onto Codex.
+  assert.deepEqual(subscriptions.withCodexLogin(null, loginA), { acct: loginA });
+  const merged = subscriptions.pollReadings(null, subscriptions.withCodexLogin(null, loginA), now, null, null, [savedA], {}, []);
+  assert.deepEqual(merged.map(r => [r.id, r.week.pct]), [["codex", 10]]);
+  // Existing anonymous reading (e.g. mixed-provenance windows from readCodex): stays anonymous!
+  const anon = { week: weekAnon, shorts: [{ pct: 10, resets: now + HOUR_MS, windowMs: 5 * HOUR_MS }] };
+  assert.equal(subscriptions.withCodexLogin(anon, loginA).acct, undefined);
+  const separate = subscriptions.pollReadings(null, subscriptions.withCodexLogin(anon, loginA), now, null, null, [savedA], {}, []);
+  assert.deepEqual(separate.map(r => [r.id, r.week.pct]), [["codex", 80], [quotaId(savedA), 10]]);
+});
+
+test("Settings separates local codexLogin from remote quota acct, honors Hide emails, switches in WSL, and updates controls on switch", async () => {
+  const acctA = acct(1), acctB = acct(2);
+  const qA = { v: 1, source: "vscode", provider: "codex", account: "personal-111111", label: "Codex · Personal", email: "personal@example.com", acct: acctA, at: now, week: { pct: 10, resets } };
+  const qB = { v: 1, source: "vscode", provider: "codex", account: "work-222222", label: "Codex · Work", email: "work@example.com", acct: acctB, at: now, week: { pct: 40, resets } };
+
+  // 1) Local login is A, but selected remote Codex reading is B: B is NOT marked Signed in and can be switched to.
+  const state = {
+    "agent-usage.limits": { at: now, codex: { at: now, week: { pct: 40, resets }, shorts: [], acct: acctB }, codexLogin: acctA, quotas: [qA, qB] },
+  };
+  const calls = [];
+  const makePanel = (s, extra = {}) => {
+    const actions = new Map(), labels = new Map(), rows = new Map(), viewState = {};
+    const node = new Proxy({}, { get: (_, method) => () => node });
+    const el = () => node;
+    const { subscriptionSettings } = functionsFrom(new URL("settings-subscriptions.js", import.meta.url), {
+      ...mode, ...subscriptions, ...registry, C: shared(el), h_flex: el, v_flex: el, pathRow: el, toggle: el,
+      section: el, caption: el,
+      row: (_t, name, detail) => { rows.set(name, detail); return node; },
+      button: (_t, id, label, action) => { actions.set(id, action); labels.set(id, label); return node; },
+      shared: key => s[key], setShared: (key, value) => { s[key] = value; },
+      home: () => "/demo", appHome: () => "D:/Demo App", app: () => null,
+      checking: () => false, settings: () => ({}),
+      exec: async (cmd, args, opts) => { calls.push([cmd, args, opts]); return { code: 0, stdout: '{"ok":true}' }; },
+      ...extra,
+    }, ["subscriptionSettings"]);
+    const draw = () => { actions.clear(); labels.clear(); rows.clear(); subscriptionSettings(viewState, {}); };
+    return { draw, actions, labels, rows, viewState };
+  };
+  const p = makePanel(state, { settings: () => ({ wsl: "Ubuntu" }) });
+  p.draw();
+  assert.equal(p.labels.get("switch-codex"), "Use this account");
+  assert.equal(p.labels.get("switch-" + quotaId(qA)), "Signed in");
+  assert.equal(p.rows.has("personal@example.com"), true);
+
+  // Hiding emails hides addresses in Additional sources too.
+  state[subscriptions.HIDE_CODEX_EMAILS] = true;
+  p.draw();
+  assert.equal(p.rows.has("personal@example.com"), false);
+  delete state[subscriptions.HIDE_CODEX_EMAILS];
+
+  // Switching in WSL uses wslpath -a -u under the 15s timeout and updates local login immediately without relabeling A's reading.
+  const ev = events();
+  p.draw();
+  p.actions.get("switch-codex")(ev.cx);
+  await ev.settle();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "sh");
+  assert.equal(calls[0][1][3], "D:\\Demo App\\mods\\agent-usage\\codex-switch.mjs");
+  assert.equal(calls[0][2].timeout, 15000);
+  assert.equal(state[subscriptions.POLL_SOURCES].codexLogin, acctB);
+  assert.equal(state["agent-usage.limits"].codex.acct, acctB);
+  p.draw();
+  assert.equal(p.labels.get("switch-codex"), "Signed in");
+  assert.equal(p.labels.get("switch-" + quotaId(qA)), "Use this account");
+
+  // Single saved account merged into Codex with no native login or reading still offers Use this account.
+  const singleState = { "agent-usage.limits": { at: now, quotas: [qA] } };
+  const pSingle = makePanel(singleState);
+  pSingle.draw();
+  assert.equal(pSingle.labels.get("switch-codex"), "Use this account");
+});
+
+test("dashboard Hide names immediately masks saved Codex account labels and switch keeps readings separate from local login", async () => {
+  const acctA = acct(1), acctB = acct(2);
+  const qA = { v: 1, source: "vscode", provider: "codex", account: "personal-111111", label: "Codex · Personal", email: "personal@example.com", acct: acctA, at: now, week: { pct: 80, resets } };
+  const qB = { v: 1, source: "vscode", provider: "codex", account: "work-222222", label: "Codex · Work", email: "work@example.com", acct: acctB, at: now, week: { pct: 15, resets } };
+  const state = {};
+  const calls = [];
+  const doc = {
+    rows: [], quotas: [qA, qB],
+    codexLogin: { acct: acctA, since: null },
+    limits: { codex: { at: now, week: { pct: 80, resets, trail: [[now, 80]], samples: [[now, 80]] }, acct: acctA } },
+  };
+  const mod = panel(state, {
+    checking: () => false,
+    appHome: () => "D:/Demo App",
+    settings: () => ({ wsl: "Ubuntu" }),
+    sh: async (args, opts) => {
+      if (args.includes("--acct")) {
+        calls.push([args, opts]);
+        return { code: 0, stdout: '{"ok":true}' };
+      }
+      return { code: 0, stdout: JSON.stringify(doc) };
+    },
+    exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }),
+  });
+  await mod.collect(events().cx);
+  // Collected with names visible: raw label shown.
+  assert.equal(mod.reading().rulers.some(r => r.name.includes("Personal") || r.name.includes("Work")), true);
+  // Flip Hide names without rescanning: unnamed saved Codex account is immediately masked!
+  mod.flipNames();
+  const maskedNames = mod.reading().rulers.map(r => r.name);
+  assert.equal(maskedNames.some(n => n.includes("Work") || n.includes("Personal")), false);
+  // Flip back: real name returns.
+  mod.flipNames();
+  assert.equal(mod.reading().rulers.some(r => r.name.includes("Work")), true);
+
+  // Local login vs remote reading: simulate remote B on snap.acct.codex while local codexLogin is A.
+  mod.snap = { ...mod.snap, acct: { ...mod.snap.acct, codex: acctB }, codexLogin: acctA };
+  assert.equal(mod.signedInCodex("codex"), false);
+  assert.equal(mod.signedInCodex(quotaId(qB)), false);
+
+  // Switch to B while collect fails: previous A readings remain untouched while local login updates to B.
+  mod.snap = { ...mod.snap, acct: { ...mod.snap.acct, codex: acctA }, codexLogin: acctA };
+  mod.collect = async () => {}; // Simulate early return / failed refresh.
+  await mod.useCodexAccount(quotaId(qB), events().cx);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0][3], "D:\\Demo App\\mods\\agent-usage\\codex-switch.mjs");
+  assert.equal(calls[0][1].timeout, 15000);
+  // Readings stay attached to A, while local login state updated to B!
+  assert.equal(mod.snap.acct.codex, acctA);
+  assert.equal(mod.localCodexLogin(), acctB);
+  assert.equal(mod.signedInCodex(quotaId(qB)), true);
+  assert.equal(mod.signedInCodex("codex"), false);
 });

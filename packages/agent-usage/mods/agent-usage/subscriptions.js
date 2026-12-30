@@ -67,11 +67,17 @@ export function quotaPrefs(shared) {
 
 export const codexAccountRow = (id) => id === "codex" || (typeof id === "string" && id.startsWith("q:codex:"));
 
-// The signed-in Codex login joins the built-in row even when the session reading names no account.
+// Codex's other short windows count too (`shorts` of the poll, `primary` and `secondary` of a
+// collection): they are drawn in its row.
+const hasReading = r => [r, r?.week, r?.fiveHour, r?.primary, r?.secondary, ...(r?.shorts ?? [])].some(w => w?.pct != null);
+
+// An absent or empty native Codex reading takes the local login as an identity-only stand-in so
+// the signed-in saved account joins the built-in Codex row. An existing anonymous reading keeps
+// no account identity: a reading is never named for another account without proven provenance.
 export function withCodexLogin(codex, loginAcct) {
   if (typeof loginAcct !== "string" || !loginAcct) return codex;
-  if (!codex) return { acct: loginAcct };
-  return typeof codex.acct === "string" && codex.acct ? codex : { ...codex, acct: loginAcct };
+  if (!codex || !hasReading(codex)) return { ...codex, acct: loginAcct };
+  return codex;
 }
 
 // File source slugs are lower case. Keep CLI identities outside that namespace.
@@ -134,9 +140,6 @@ export function linkTargets(q, quotas, links) {
 
 const OWN_ROWS = ["claude", "codex"];
 const hasAcct = q => typeof q?.acct === "string" && q.acct !== "";
-// Codex's other short windows count too (`shorts` of the poll, `primary` and `secondary` of a
-// collection): they are drawn in its row.
-const hasReading = r => [r, r?.week, r?.fiveHour, r?.primary, r?.secondary, ...(r?.shorts ?? [])].some(w => w?.pct != null);
 const ownAccounts = native => OWN_ROWS.filter(p => hasAcct(native?.[p])).map(p => ({ provider: p, acct: native[p].acct, plan: native[p].plan }));
 
 // What a reading is of: { key }, or null when it names neither a plan nor an account, or an
@@ -600,6 +603,11 @@ export function settingsSources(shared) {
   // A poll that found none on this computer says nothing about a connected machine's: the
   // collected one stays, as in the sidebar.
   for (const id of ["claude", "codex"]) if (poll[id] && poll[id + "At"] >= collectedAt(limits, id)) limits[id] = poll[id];
+  // Local Codex login identity stays separate from the displayed quota reading's account
+  // (which may belong to a connected machine).
+  if (poll.codexLoginAt != null && poll.codexLoginAt >= collectedAt(limits, "codex")) {
+    limits.codexLogin = poll.codexLogin ?? null;
+  }
   const scanAt = limits.scanAt ?? limits.at ?? 0;
   if (poll.cacheAt > (limits.cacheAt ?? scanAt)) {
     // A changed or removed local cache supersedes that cache even if the

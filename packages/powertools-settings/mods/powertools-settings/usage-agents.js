@@ -24,6 +24,8 @@ export const COPILOT_QUOTA_NETWORK = "agent-usage.copilotQuotaNetwork";
 // false), and with the second switch (literal true only) fresh ones it may ask the providers for.
 export const OMP_QUOTAS = "agent-usage.ompQuotas";
 export const OMP_QUOTA_NETWORK = "agent-usage.ompQuotaNetwork";
+// The owner's names for accounts: { "<provider>:<account or plan digest>": "Work" }.
+export const ACCOUNT_NAMES = "agent-usage.accountNames";
 
 // Either mod can be upgraded independently. Check the other copy of the registry.
 export async function onlineSupport(readTextFile, dir) {
@@ -31,6 +33,7 @@ export async function onlineSupport(readTextFile, dir) {
   return {
     mistral: text?.includes(MISTRAL_QUOTA_NETWORK) === true,
     claudeOnline: text?.includes(CLAUDE_QUOTA_NETWORK) === true,
+    names: text?.includes(ACCOUNT_NAMES) === true,
   };
 }
 

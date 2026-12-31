@@ -17,8 +17,8 @@ concurrency:
 
 jobs:
   analyze:
-    name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    name: Analyze (${{ matrix.target || matrix.language }})
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     permissions:
       contents: read
       security-events: write
@@ -30,6 +30,11 @@ jobs:
             build-mode: none
           - language: go
             build-mode: autobuild
+          # Go selects fileid_windows.go only on Windows. Keep its results separate.
+          - language: go
+            build-mode: autobuild
+            os: windows-latest
+            target: go-windows
           - language: javascript-typescript
             build-mode: none
           - language: python
@@ -43,7 +48,8 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
       - name: Analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: "/language:${{ matrix.language }}"
+          category: "/language:${{ matrix.target || matrix.language }}"

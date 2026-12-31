@@ -33,9 +33,16 @@ export function startOptions(argv) {
 }
 
 // Command Prompt groups with double quotes only. Inside them "" is one, and backslashes before one count double.
-const quoted = (arg, shell) => /^[\w@%+=:,./-]+$/.test(arg) ? arg
-  : /(^|[\\/])cmd(\.exe)?$/i.test(shell) ? `"${arg.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, "$&$&")}"`
-  : `'${arg.replaceAll("'", /powershell|pwsh/i.test(shell) ? "''" : "'\\''")}'`;
+// PowerShell takes a comma for a list and an @ in front for a variable. Windows PowerShell also starts a program
+// with the double quotes of an option as they are, and puts its own around one with a space outside quotes: there ""
+// is one, as in Command Prompt, and elsewhere \" is. PowerShell 7 passes them on by itself.
+function quoted(arg, shell) {
+  const power = /powershell|pwsh/i.test(shell);
+  if (/^[\w@%+=:,./-]+$/.test(arg) && !(power && /,|^@/.test(arg))) return arg;
+  if (/(^|[\\/])cmd(\.exe)?$/i.test(shell)) return `"${arg.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, "$&$&")}"`;
+  if (/powershell/i.test(shell)) arg = /\s/.test(arg) ? arg.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, "$&$&") : arg.replace(/(\\*)"/g, '$1$1\\"');
+  return `'${arg.replaceAll("'", power ? "''" : "'\\''")}'`;
+}
 export const commandLine = (args, shell) => ["codex", ...args].map(arg => quoted(arg, shell)).join(" ");
 
 // Asks every 300 ms until `test` holds, for `ms` of real time: a slow answer counts too. `get` gets the

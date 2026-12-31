@@ -194,7 +194,7 @@ test("a joined week ends at the earlier reset: the built-in trail stays in the c
     imports: reduce.importedViews(data, [q], prefs, now) }));
   for (const [hours, values] of [[0, [60]], [1, [59]], [2, []]]) {
     wall = now + hours * HOUR_MS;
-    assert.deepEqual(Array.from(mod.reading().rulers, x => x.block.pct), values);
+    assert.deepEqual(Array.from(mod.reading().rulers.filter(x => !x.idle), x => x.block.pct), values);
     const [row] = limits.widgetRows({ ...live, ...live.week }, null, wall, null, null, [q], prefs);
     assert.ok(values.length ? row.pct === values[0] : row.reset);
   }
@@ -207,6 +207,21 @@ test("a joined week ends at the earlier reset: the built-in trail stays in the c
   assert.deepEqual([month.pct, month.end], [60, now + HOUR_MS]);
   const next = month.fallbacks[0];
   assert.deepEqual([next.time, next.view.pct, next.view.end, next.view.source], [now + HOUR_MS, 59, now + 2 * HOUR_MS, "Cache"]);
+});
+
+test("Claude keeps its five-hour row while no window runs", () => {
+  const week = { pct: 59, resets: now + 24 * HOUR_MS }, over = now - HOUR_MS;
+  const row = fiveHour => {
+    const mod = panel({}), data = { rows: [], claude: { at: now, week, fiveHour } };
+    mod.snap = JSON.parse(JSON.stringify({ at: now, weeks: { claude: reduce.weekView(data, now) } }));
+    const five = mod.reading().rulers.filter(r => r.windowMs === 5 * HOUR_MS);
+    assert.equal(five.length, 1);
+    return [five[0].block.pct, Boolean(five[0].idle), five[0].ended ?? null];
+  };
+  assert.deepEqual(row({ pct: 4, resets: now + HOUR_MS }), [4, false, null]);
+  assert.deepEqual(row({ pct: 88, resets: over }), [0, true, over]);
+  // Claude Code leaves the window out of its statusline while none runs.
+  assert.deepEqual(row(null), [0, true, null]);
 });
 
 test("a linked reading of another window starts that window, with the projects since its start", () => {
@@ -1033,7 +1048,7 @@ test("when both Vibe limits are exhausted the sidebar shows the later reset", ()
     const rows = fn => fn(null, null, now, null, null, [], { mistralOnline: true }, [], reading);
     const [shown] = rows(limits.widgetRows);
     assert.equal(shown.weekly, week === late);
-    assert.equal(shown.words, `dry until ${limits.shortWhen(late, now)}`);
+    assert.equal(shown.words, `dry until ${limits.stamp(late)}`);
     assert.deepEqual(rows(limits.limitRows).map(r => r.resets), [week, month]);
   }
 });

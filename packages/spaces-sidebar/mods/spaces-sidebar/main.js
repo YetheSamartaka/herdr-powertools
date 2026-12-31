@@ -29,7 +29,7 @@ import { needsGit, sh } from "./sh.js";
 import * as opening from "./open.js";
 import * as external from "./external-apps.js";
 import * as stacks from "./stacks.js";
-import Menu, { naming, openMenu } from "./menu.js";
+import Menu, { copyPath, naming, openMenu } from "./menu.js";
 import Appearance, { removeImport } from "./appearance.js";
 import { EMOJI, folderMark, spaceTile, letterMark } from "./marks.js";
 import Naming from "./naming.js";
@@ -282,7 +282,7 @@ export default class Spaces extends View {
     this.agentsUnder.start(cx);
     cx.spawn(async (cx) => {
       for (;;) {
-        this.command(await nextCommand());
+        this.command(await nextCommand(), cx);
         cx.notify();
       }
     });
@@ -720,8 +720,15 @@ export default class Spaces extends View {
   }
 
   // Key commands, e.g. "cmd-shift-n": "spaces-sidebar.new-folder" in keys.json.
-  command(name) {
+  command(name, cx) {
     if (name === "new-folder") naming({ title: "New folder", on: here() });
+    else if (name === "copy-path") {
+      // The shown space's, as its menu copies it.
+      const w = spaces().find((s) => s.active);
+      const folder = w && this.folder(w, this.git[spaceLocations([w], panes()).locations.get(w.id).key]);
+      if (folder) copyPath(cx, folder);
+      else notify({ title: "This space has no folder to copy" });
+    }
     else if (name === "fold-all" || name === "unfold-all") this.change((m) => model.folders(m).forEach((f) => model.setFolded(m, f.id, name === "fold-all")));
   }
 

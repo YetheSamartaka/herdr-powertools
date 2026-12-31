@@ -8,7 +8,7 @@ import { events, functionsFrom } from "../../../../docs/tests/mod-view.mjs";
 import { AGENTS, AGENT_IDS, CLAUDE_QUOTA_NETWORK, COLLECT_DEVCONTAINERS, QUOTA_AGENTS, QUOTA_AGENT_IDS, agentKey, agentOf, agentsOn, quotaAgentsOn } from "./usage-agents.js";
 import * as reduce from "./reduce.js";
 import { HOUR_MS, WEEK_MS } from "./pace.js";
-import { byDanger, limitBlock, verdict, widgetRows, widgetForecast } from "./limits.js";
+import { byDanger, idleFive, limitBlock, verdict, widgetRows, widgetForecast } from "./limits.js";
 import * as rules from "./model-rules.js";
 import { beginCheck, beginClaudeCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, collectedAt, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, rowNames, visibleAgy, linkedViewAt, SIDEBAR_HIDDEN, CODEX_PRIMARY, codexAccountRow, withCodexLogin, codexRowAccts, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo } from "./subscriptions.js";
 
@@ -99,7 +99,7 @@ test("the open panel discards a superseded collection and refreshes the latest s
 test("the panel retires a known quota on reset and shows the new week's zero", () => {
   let now = Date.now();
   const reset = now + 60_000;
-  const mod = view(source("main.js"), { ...panel, byDanger, limitBlock, verdict,
+  const mod = view(source("main.js"), { ...panel, byDanger, idleFive, limitBlock, verdict,
     Date: class extends Date { static now() { return now; } } });
   mod.version = 1;
   mod.snap = { at: now, weeks: { codex: { pct: 54, end: reset } } };
@@ -119,7 +119,7 @@ test("an open panel retires each Copilot Free balance at its own reset", () => {
   const balance = resets => ({ pct: 25, remaining: 150, entitlement: 200, at: now,
     start: resets - 30 * 24 * HOUR_MS, resets });
   const free = { chat: balance(chatReset), completions: balance(completionsReset) };
-  const mod = view(source("main.js"), { ...panel, byDanger, limitBlock, verdict,
+  const mod = view(source("main.js"), { ...panel, byDanger, idleFive, limitBlock, verdict,
     Date: class extends Date { static now() { return now; } } });
   mod.version = 1;
   mod.snap = { at: now, weeks: { copilot: { at: now, none: true, free } } };
@@ -150,7 +150,7 @@ test("every host runs the collector from a file locally and through runRemote on
     const local = [], remote = [];
     const answer = { code: 0, stdout: '{"rows":[]}', stderr: "" };
     const exec = async (cmd, argv, options) => { local.push([cmd, [...argv], options.timeout]); return answer; };
-    const mod = view(source("main.js"), { ...panel, ...reduce, ...rules, seenList: rules.seen, byDanger, limitBlock,
+    const mod = view(source("main.js"), { ...panel, ...reduce, ...rules, seenList: rules.seen, byDanger, idleFive, limitBlock,
       shared: key => ["agent-usage.opencode", "agent-usage.collectDevcontainers"].includes(key) ? false : undefined,
       app: () => ({ platform }), appHome: () => "/fixture", exec, readTextFile: async () => "collector source",
       machines: () => [{ name: null }, { name: "box", layout: "ready" }, { name: "offline", layout: "unavailable" }],
@@ -278,7 +278,7 @@ function dashboardScan(names, state = {}, { readTextFile = async () => "collecto
     calls.push({ machine: options.on ?? null, command, args, resolve });
   });
   const shared = key => state[key];
-  const mod = view(source("main.js"), { ...panel, ...reduce, ...rules, seenList: rules.seen, byDanger, limitBlock,
+  const mod = view(source("main.js"), { ...panel, ...reduce, ...rules, seenList: rules.seen, byDanger, idleFive, limitBlock,
     shared, setShared: (key, value) => { state[key] = value; }, checking: () => false,
     appHome: () => "/fixture", machines: () => names.map(name => ({ name, layout: "ready" })),
     exec, runRemote, beginCheck, readTextFile, Date: clock, publishLimits: s => published.push(s), ...host });

@@ -64,7 +64,7 @@ function change(fn) {
 }
 
 // The space's folder as text on the clipboard. Git names a Windows folder with `/`: written as Windows does.
-function copyPath(cx, folder) {
+export function copyPath(cx, folder) {
   const path = /^[a-z]:\//i.test(folder) ? folder.replaceAll("/", "\\") : folder;
   cx.write_to_clipboard(path);
   notify({ title: "Copied the space’s path", ...(!names.hidden() && { body: path }) });

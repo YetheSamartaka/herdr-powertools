@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -14,6 +14,7 @@ test("options are kept, a chat id and a prompt are not", () => {
   assert.deepEqual(startOptions(["node", js]), ["--no-daemon"]);
   assert.deepEqual(startOptions(["node", js, "--oss", "--local-provider", "ollama", "--model", "qwen3", "-i", "a.png"]), ["--no-daemon", "--oss", "--local-provider", "ollama", "--model", "qwen3"]);
   assert.equal(commandLine(["-c", "a='b c'"], "powershell.exe"), "codex -c 'a=''b c'''");
+  assert.equal(commandLine(["--cd", "a,b", "-p", "@x", "-m", "a@b"], "pwsh"), "codex --cd 'a,b' -p '@x' -m a@b");
   assert.equal(commandLine(["-C", "C:\\my code\\", "-c", 'a="b c"', "-m", "x"], "cmd.exe"), 'codex -C "C:\\my code\\\\" -c "a=""b c""" -m x');
   assert.equal(commandLine(["-c", "a='b c'"], "bash"), "codex -c 'a='\\''b c'\\'''");
 });
@@ -30,6 +31,21 @@ test("Command Prompt hands every option on as it was", { skip: process.platform 
     assert.deepEqual(JSON.parse(said), args);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+for (const shell of ["powershell.exe", "pwsh.exe"]) {
+  const there = process.platform === "win32" && spawnSync("where.exe", [shell]).status === 0;
+  test(`${shell} hands every option on as it was`, { skip: !there }, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-ps-"));
+    try {
+      // As npm installs Codex: a script that passes its arguments on.
+      fs.writeFileSync(path.join(dir, "say.js"), "console.log(JSON.stringify(process.argv.slice(2)))");
+      fs.writeFileSync(path.join(dir, "say.ps1"), `& '${process.execPath}' "$PSScriptRoot/say.js" $args\r\n`);
+      const args = ["-C", "C:\\my code\\app\\", "--cd", "a,b", "-p", "@local", "-c", 'model="a b"', "-c", 'x=["a","b"]', "-c", "it's=1", "-C", "C:\\code\\", "--model=gpt-5.4", "resume", id];
+      fs.writeFileSync(path.join(dir, "run.ps1"), commandLine(args, shell).replace(/^codex/, "& $PSScriptRoot/say.ps1"));
+      const said = execFileSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(dir, "run.ps1")], { encoding: "utf8" });
+      assert.deepEqual(JSON.parse(said), args);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
 test("only the id printed as Codex closed is taken", () => {
   assert.equal(closedChat("PS C:\\x> "), null);
   assert.equal(closedChat(hint(id)), id);

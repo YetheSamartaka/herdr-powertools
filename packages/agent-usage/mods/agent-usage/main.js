@@ -43,7 +43,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { layoutOptions, notify, exec, readTextFile, writeTextFile, home, appHome, checking, machines, spaces, panes, agents, theme, settings, shared, setShared, run, props, nextCommand, openOverlay, closeOverlay, window as app } from "herdr";
 import { prepare, importedViews, onlineViews, windowDigest, digestRows, weekView, rangeView, yearView, burning, tokens, weekSpan, weekSlots, RANGES, WEEKDAYS, MONTHS, SCRATCH_KEY, EVAL_BOX, YEAR_WEEKS, COLORS, TOP, shiftDay } from "./reduce.js";
 import { HOUR_MS, localMidnight, nextLocalMidnight, chartForecast, WEEK_MS } from "./pace.js";
-import { verdict, limitBlock, paceWords, levelColor, dayWord, clock, dur, dryAt, byDanger, widgetRows, shortWhen as whenShort } from "./limits.js";
+import { verdict, limitBlock, paceWords, levelColor, day, clock, stamp, zone, idleFive, dur, dryAt, byDanger, widgetRows } from "./limits.js";
 import * as C from "./controls.js";
 import { agentIcon } from "./usage-icon.js";
 import Glance, { publishLimits, DASHBOARD_LIMITS } from "./glance.js";
@@ -157,7 +157,8 @@ const CHILD = 17;
 
 const short = (ms) => WEEKDAYS[new Date(ms).getDay()].slice(0, 3);
 const date = (ms) => { const t = new Date(ms); return `${t.getDate()} ${MONTHS[t.getMonth()]}`; };
-const when = (ms, now) => `${dayWord(ms, now)} ${clock(ms)}`;
+// A day under a ruler or the chart: "Fri 26-11-27" where `room` px allow, else "Fri".
+const dayTick = (ms, room, size) => { const full = `${short(ms)} ${day(ms)}`; return room >= textW(full, size) + 8 ? full : short(ms); };
 // The month a Copilot month that resets at `resets` was: "Nov 2026" (it resets on the 1st, UTC).
 const monthOf = (resets) => { const t = new Date(resets - 86_400_000); return `${MONTHS[t.getMonth()]} ${t.getFullYear()}`; };
 function ago(ms, now) {
@@ -165,7 +166,7 @@ function ago(ms, now) {
   if (m < 1) return "just now";
   if (m < 60) return `${m} min ago`;
   if (m < 24 * 60) return `${Math.floor(m / 60)} h ago`;
-  return `on ${dayWord(ms, now)} ${clock(ms)}`;
+  return `on ${stamp(ms)}`;
 }
 // How much sooner than due a week reset: "18 h", from two days "4 days".
 const early = (ms) => (ms < 48 * 3_600_000 ? `${Math.max(1, Math.round(ms / 3_600_000))} h` : `${Math.round(ms / 86_400_000)} days`);
@@ -1306,15 +1307,17 @@ export default class Usage extends View {
       if (b) rulers.push({ id: `codex-${x.windowMinutes}`, agent: "codex", week: false, name: `${displayName("codex", weeks.codex)} ${x.windowMinutes === 300 ? "5 hours" : dur(x.windowMinutes * 60_000)}`, plan: null, block: b, windowMs: x.windowMinutes * 60_000 });
     }
     const visible = id => prefs.hidden[id.startsWith("agy:") ? "agy" : id] !== true;
-    // A Codex account whose five-hour window has ended keeps its row, so that every account has one. The
-    // next window starts with its next reply. With no other limit left, the account waits for a reading.
+    // Claude and a Codex account keep their five-hour row while no window runs (idleFive()), so that every
+    // account has one. The next window starts with the next reply. With no other limit left, the account
+    // waits for a reading.
     for (const agent of ids) {
       const five = 5 * HOUR_MS;
-      if (!codexAccountRow(agent) || !(resets.get(agent) > wallTime) || rulers.some(r => r.agent === agent && r.windowMs === five)) continue;
-      const windows = [weeks[agent]?.fiveHour, ...(agent === "codex" ? slots.filter(x => x?.windowMinutes === 300) : [])]
-        .filter(w => w?.pct != null && (w.windowMs ?? five) === five && w.resets > 0);
-      const ended = Math.max(...windows.map(w => w.resets));
-      if (windows.length) rulers.push({ id: `${agent}-short`, agent, week: false, name: `${displayName(agent, weeks[agent])} 5 hours`, plan: null, block: { pct: 0, level: "ok" }, ended, windowMs: five });
+      if ((!codexAccountRow(agent) && agent !== "claude") || !(resets.get(agent) > wallTime) || rulers.some(r => r.agent === agent && r.windowMs === five)) continue;
+      const week = weeks[agent]?.end > wallTime;
+      const idle = [weeks[agent]?.fiveHour, ...(agent === "codex" ? slots.filter(x => x?.windowMinutes === 300) : [])]
+        .filter(w => idleFive(agent, w, week, wallTime));
+      const ended = Math.max(0, ...idle.map(w => w?.resets ?? 0)) || null;
+      if (idle.length) rulers.push({ id: `${agent}-short`, agent, week: false, name: `${displayName(agent, weeks[agent])} 5 hours`, plan: null, block: { pct: 0, level: "ok" }, idle: true, ended, windowMs: five });
     }
     const displayed = rulers.filter(r => visible(r.agent));
     const waiting = ids.filter(id => visible(id) && resets.get(id) <= wallTime);
@@ -1579,7 +1582,8 @@ export default class Usage extends View {
     for (const section of this.rulerSections(W)) {
       el.child(h_flex().h(SECTION_H).flex_none().mt(drawn ? 8 : 2).px(2).pb(8).items_center().gap(10)
         .child(div().flex_none().text_size(BODY).font_semibold().text_color(t.muted).child(section.title))
-        .child(div().flex_1().h(1).bg(t.border)));
+        .child(div().flex_1().h(1).bg(t.border))
+        .when(!drawn, (d) => d.child(div().flex_none().text_size(LABEL).text_color(t.muted).child(`Local time, ${zone(Date.now())}`))));
       section.rows.forEach((row, i) => {
         const block = (r, width, quiet = false) => {
           const col = v_flex().flex_none().child(this.ruler(t, r, width, quiet));
@@ -1678,9 +1682,10 @@ export default class Usage extends View {
       .child(agentIcon(agent, 15)).child(label).child(div().text_color(t.muted).child(text));
   }
 
-  // A five-hour window that has ended: nothing used until the account's next reply starts another one.
-  endedRuler(t, r, W) {
-    const email = this.codexEmail(r.agent), reset = `reset ${whenShort(r.ended, Date.now())}`, next = "starts with the next reply";
+  // No five-hour window runs: nothing is used until the account's next reply starts one. `ended`: when the
+  // last one did, null when the reading doesn't say.
+  idleRuler(t, r, W) {
+    const email = this.codexEmail(r.agent), reset = r.ended ? `reset ${stamp(r.ended)}` : "not running", next = "starts with the next reply";
     const row1 = h_flex().h(NAME_H).flex_none().gap(10).items_center().overflow_hidden().text_color(t.foreground)
       .when(Boolean(W), (d) => d.w(W))
       .child(h_flex().flex_none().gap(7).items_center().child(agentIcon(r.agent, 15))
@@ -1699,7 +1704,7 @@ export default class Usage extends View {
   // burn, what is spare, and today's even pace); the ruler of its days. W is its width; `quiet`
   // leaves out how old its reading is, when the ruler beside it says it.
   ruler(t, r, W, quiet = false) {
-    if (r.ended) return this.endedRuler(t, r, W);
+    if (r.idle) return this.idleRuler(t, r, W);
     const b = r.block;
     const now = r.forecastAt ?? this.snap.at;
     // Claude's and Copilot's readings are not their own use's: old ones say so, and Copilot's
@@ -1740,14 +1745,14 @@ export default class Usage extends View {
         .tooltip(`${host} · ${info}`).child(`${view.cacheMachine ? host + " · " : ""}read ${ago(at, Date.now())}`));
     } else if (stale) {
       const at = readAt;
-      row1.child(div().flex_none().whitespace_nowrap().text_size(LABEL).text_color(t.muted).child(`at ${Date.now() - at > 86_400_000 ? `${short(at)} ` : ""}${clock(at)}`));
+      row1.child(div().flex_none().whitespace_nowrap().text_size(LABEL).text_color(t.muted).child(`at ${localMidnight(at) === localMidnight(Date.now()) ? clock(at) : stamp(at)}`));
     }
     const stands = out ? "dry" : paceWords(b);
     row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(dim ? t.dim : t.muted).child(stands));
     row1.child(div().flex_none().whitespace_nowrap().font_family(MONO).text_size(FIGURE).font_semibold().child(`${Math.round(b.pct)}%`));
     // What can't stand in the bar stands here, after the percentage.
     const x = (v) => Math.max(0, Math.min(100, v)) / 100 * (W ?? 0);
-    const dryWords = dryTime ? `dry ${whenShort(dryTime, now)}` : null;
+    const dryWords = dryTime ? `dry ${stamp(dryTime)}` : null;
     // Where it ends is the headline's to say, when the limit has one.
     const endWords = !out && !dryTime && p && !r.headline ? `ends at ${Math.round(p.projected)}%` : null;
     const hatchW = x(end) - x(b.pct);
@@ -1755,7 +1760,7 @@ export default class Usage extends View {
     const endInside = endWords && (W ?? 0) - x(end) >= textW(endWords, LABEL) + 10;
     if (dryWords && !dryInside) row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(dim ? t.dim : tone).child(dryWords));
     if (endWords && !endInside && W) row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(t.muted).child(endWords));
-    const until = `${out ? "until" : "resets"} ${whenShort(b.resets, now)}`;
+    const until = `${out ? "until" : "resets"} ${stamp(b.resets)}`;
     row1.child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(dim ? t.dim : t.muted).child(until));
     // A ruler has no padding: the margin gives back what the border of its control takes.
     const el = this.rowControl(t, `usage-ruler-${r.id}`, [r.name, `${Math.round(b.pct)}%`, stands, until].join(", "), () => { this.focus = r.agent; })
@@ -1851,8 +1856,8 @@ export default class Usage extends View {
         const a = Math.max(d, start), e = Math.min(nextLocalMidnight(d), end);
         if (d > start) el.child(div().absolute().left(at(d)).top(0).w(1).h(4).bg(t.border));
         // A month names its Mondays by their date.
-        if (month ? new Date(d + 12 * HOUR_MS).getDay() !== 1 || W - at(a) < 40 : at(e) - at(a) < 26) continue;
-        el.child(div().absolute().left(at(a) + 4).top(1).text_size(LABEL - 1).text_color(d === today ? t.foreground : t.muted).whitespace_nowrap().child(month ? date(d + 12 * HOUR_MS) : short(d + 12 * HOUR_MS)));
+        if (month ? new Date(d + 12 * HOUR_MS).getDay() !== 1 || W - at(a) < 56 : at(e) - at(a) < 26) continue;
+        el.child(div().absolute().left(at(a) + 4).top(1).text_size(LABEL - 1).text_color(d === today ? t.foreground : t.muted).whitespace_nowrap().child(month ? day(d + 12 * HOUR_MS) : dayTick(d + 12 * HOUR_MS, at(e) - at(a), LABEL - 1)));
       }
     } else {
       // A short window: by the clock, a tick each hour.
@@ -2054,8 +2059,8 @@ export default class Usage extends View {
     // The day names; a month's Mondays, by their date.
     for (let d = localMidnight(w.start); d < w.end; d = nextLocalMidnight(d)) {
       const a = Math.max(d, w.start);
-      if (w.month ? new Date(d + 12 * HOUR_MS).getDay() !== 1 || x1 - x(a) < 40 : x(Math.min(nextLocalMidnight(d), w.end)) - x(a) < 28) continue;
-      box.child(div().absolute().left(x(a) + 4).top(y1 + 4).text_size(LABEL).text_color(t.muted).whitespace_nowrap().child(w.month ? date(d + 12 * HOUR_MS) : short(d + 12 * HOUR_MS)));
+      if (w.month ? new Date(d + 12 * HOUR_MS).getDay() !== 1 || x1 - x(a) < 60 : x(Math.min(nextLocalMidnight(d), w.end)) - x(a) < 28) continue;
+      box.child(div().absolute().left(x(a) + 4).top(y1 + 4).text_size(LABEL).text_color(t.muted).whitespace_nowrap().child(w.month ? day(d + 12 * HOUR_MS) : dayTick(d + 12 * HOUR_MS, x(Math.min(nextLocalMidnight(d), w.end)) - x(a), LABEL)));
     }
     // Used so far, by project, then its edge; the even pace; the projection and a burst. Quieter
     // than the rulers.
@@ -2124,7 +2129,7 @@ export default class Usage extends View {
       const r = this.readingAt(w, this.hoverAt);
       const hx = x(this.hoverAt);
       box.child(div().absolute().left(hx).top(y0).w(1).h(y1 - y0).bg(t.muted));
-      const text = `${whenShort(this.hoverAt, Date.now())}: ${r.v === null ? "—" : `${Math.round(r.v)}%`} ${r.used ? "used" : "projected"}, pace ${Math.round(r.even)}%`;
+      const text = `${stamp(this.hoverAt)}: ${r.v === null ? "—" : `${Math.round(r.v)}%`} ${r.used ? "used" : "projected"}, pace ${Math.round(r.even)}%`;
       // At the top, or under the labels it would cover.
       const tw = textW(text, LABEL) + 14, left = hx > (x0 + x1) / 2;
       const tx0 = left ? hx - 6 - tw : hx + 6;
@@ -2301,7 +2306,7 @@ export default class Usage extends View {
   }
 
   barTitle(rv, b) {
-    if (rv.unit === "hour") return `${short(b.at)} ${clock(b.at)}`;
+    if (rv.unit === "hour") return stamp(b.at);
     if (rv.unit === "week") return `Week of ${date(b.at)}`;
     return `${WEEKDAYS[new Date(b.at).getDay()]} ${date(b.at)}`;
   }

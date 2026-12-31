@@ -16,11 +16,12 @@ export function codexAccounts() {
   for (const q of quotas) {
     if (q?.provider !== "codex" || q.source !== "vscode" || !q.acct || seen.has(q.acct)) continue;
     seen.add(q.acct);
-    const row = groups.get(quotaId(q)).id;
+    const row = groups.get(quotaId(q)).id, into = quotas.find(x => quotaId(x) === row);
     const own = accountName(prefs.names, of(q)) ?? String(q.label ?? "").replace(/^Codex · /, "");
     list.push({
       acct: q.acct, name: own && prefs.masked ? project(own) : own, email: noEmail ? "" : q.email ?? "", signedIn: q.acct === sources.codexLogin,
-      hidden: prefs.hidden[quotaId(q)] === true || row !== "codex" && prefs.hidden[row] === true || sidebarHides(prefs.sidebarHidden, quotaId(q), q.acct, quotas),
+      hidden: prefs.hidden[quotaId(q)] === true || sidebarHides(prefs.sidebarHidden, quotaId(q), q.acct, quotas)
+        || row !== "codex" && (prefs.hidden[row] === true || sidebarHides(prefs.sidebarHidden, row, into?.acct, quotas)),
     });
   }
   // Two accounts can have one name: the address tells them apart, else a number.

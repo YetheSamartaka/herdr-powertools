@@ -8,6 +8,7 @@ test("options are kept, a chat id and a prompt are not", () => {
   const js = "C:/npm/node_modules/@openai/codex/bin/codex.js";
   assert.deepEqual(startOptions(["node", js, "--no-daemon", "-s", "read-only", "resume", old, "fix it"]), ["--no-daemon", "-s", "read-only"]);
   assert.deepEqual(startOptions(["node", js]), ["--no-daemon"]);
+  assert.deepEqual(startOptions(["node", js, "--oss", "--local-provider", "ollama", "--model", "qwen3", "-i", "a.png"]), ["--no-daemon", "--oss", "--local-provider", "ollama", "--model", "qwen3"]);
   assert.equal(commandLine(["-c", "a='b c'"], "powershell.exe"), "codex -c 'a=''b c'''");
   assert.equal(commandLine(["-c", "a='b c'"], "bash"), "codex -c 'a='\\''b c'\\'''");
 });
@@ -19,11 +20,14 @@ test("only the id printed as Codex closed is taken", () => {
   // An earlier Codex left the hint, and the one that closed had no message: its prompt can still be on its way.
   assert.equal(closedChat(hint(old) + "codex --no-daemon\nPS C:\\x> "), null);
   assert.equal(closedChat(hint(old) + "codex --no-daemon\n"), null);
-  assert.equal(closedChat(hint(old) + "cx\nPS C:\\x> "), null);
+  assert.equal(closedChat(hint(old) + "cx\nPS C:\\x> ", id), null);
+  // No chat was found open: this one or an old one.
+  assert.equal(closedChat(hint(old) + "cx\nPS C:\\x> "), false);
   // A prompt of more lines, in a folder named after Codex.
   const prompt = `To continue this session, run:\n  codex resume ${id}\n\n~/codex-x main\n❯ `;
   assert.equal(closedChat(prompt, id), id);
   assert.equal(closedChat(prompt, old), null);
+  assert.equal(closedChat(prompt), false);
 });
 // A terminal that closes Codex after `presses` presses.
 function fake({ state = "idle", presses = 1, chat = id } = {}) {
@@ -64,6 +68,13 @@ test("a chat without a message starts a new one, not the chat an earlier Codex l
   const f = fake(), hc = async args => args[0] === "read" ? hint(old) + "codex --no-daemon\nPS C:\\x> " : f.hc(args);
   assert.equal((await reopen({ terminal: "t7", acct: "a", change: async () => {}, wait: f.wait, hc, chatOf: async () => null })).fresh, true);
   assert.ok(f.calls.includes("send t7 codex --no-daemon"));
+});
+test("a chat that can't be told from an older one is never replaced by a new one", async () => {
+  const f = fake(), text = `To continue this session, run:\n  codex resume ${id}\n\n~/project main\n❯ `;
+  const hc = async args => args[0] === "read" ? text : f.hc(args);
+  const go = chatOf => reopen({ terminal: "t7", acct: "a", change: async () => {}, wait: f.wait, hc, chatOf });
+  await assert.rejects(go(async () => { throw new Error("no lookup"); }), /which chat was open/);
+  assert.equal(f.calls.some(c => /^(send|label)/.test(c)), false);
 });
 test("a new tab is done once Codex runs in it, and says when it never does", async () => {
   const run = async info => {

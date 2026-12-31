@@ -52,7 +52,7 @@ import { collectorPath, runLocal, runLocalScript } from "./local-run.js";
 import { prepareRemote, runRemote } from "./remote-run.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, rulesSig, seen as seenList } from "./model-rules.js";
 import { AGENTS as AGENT_LIST, AGENT_IDS, QUOTA_AGENT_IDS, agentOf, agentsOn, COLLECT_DEVCONTAINERS, onlineSupport } from "./usage-agents.js";
-import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo, codexRowAccts, codexBusy, CODEX_WAIT } from "./subscriptions.js";
+import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo, codexRowAccts, codexBusy, markCodexBusy, CODEX_WAIT } from "./subscriptions.js";
 import { simpleMode, modeRevision } from "./usage-mode.js";
 import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
@@ -1306,6 +1306,16 @@ export default class Usage extends View {
       if (b) rulers.push({ id: `codex-${x.windowMinutes}`, agent: "codex", week: false, name: `${displayName("codex", weeks.codex)} ${x.windowMinutes === 300 ? "5 hours" : dur(x.windowMinutes * 60_000)}`, plan: null, block: b, windowMs: x.windowMinutes * 60_000 });
     }
     const visible = id => prefs.hidden[id.startsWith("agy:") ? "agy" : id] !== true;
+    // A Codex account whose five-hour window has ended keeps its row, so that every account has one. The
+    // next window starts with its next reply. With no other limit left, the account waits for a reading.
+    for (const agent of ids) {
+      const five = 5 * HOUR_MS;
+      if (!codexAccountRow(agent) || !(resets.get(agent) > wallTime) || rulers.some(r => r.agent === agent && r.windowMs === five)) continue;
+      const windows = [weeks[agent]?.fiveHour, ...(agent === "codex" ? slots.filter(x => x?.windowMinutes === 300) : [])]
+        .filter(w => w?.pct != null && (w.windowMs ?? five) === five && w.resets > 0);
+      const ended = Math.max(...windows.map(w => w.resets));
+      if (windows.length) rulers.push({ id: `${agent}-short`, agent, week: false, name: `${displayName(agent, weeks[agent])} 5 hours`, plan: null, block: { pct: 0, level: "ok" }, ended, windowMs: five });
+    }
     const displayed = rulers.filter(r => visible(r.agent));
     const waiting = ids.filter(id => visible(id) && resets.get(id) <= wallTime);
     const allHidden = !displayed.length && !waiting.length && resets.size > 0;
@@ -1395,6 +1405,7 @@ export default class Usage extends View {
     if (!acct) { this.switchError = "That Codex account has no saved sign-in."; cx.notify(); return; }
     if (codexBusy(shared)) { this.switchError = CODEX_WAIT; cx.notify(); return; }
     this.switchBusy = id;
+    const free = markCodexBusy(shared, setShared, 20_000); // longer than the helper may take
     this.switchAsk = null;
     this.switchError = null;
     cx.notify();
@@ -1416,6 +1427,7 @@ export default class Usage extends View {
     } catch (error) {
       this.switchError = String(error?.message ?? error);
     } finally {
+      free();
       this.switchBusy = null;
       cx.notify();
     }
@@ -1666,10 +1678,28 @@ export default class Usage extends View {
       .child(agentIcon(agent, 15)).child(label).child(div().text_color(t.muted).child(text));
   }
 
+  // A five-hour window that has ended: nothing used until the account's next reply starts another one.
+  endedRuler(t, r, W) {
+    const email = this.codexEmail(r.agent), reset = `reset ${whenShort(r.ended, Date.now())}`, next = "starts with the next reply";
+    const row1 = h_flex().h(NAME_H).flex_none().gap(10).items_center().overflow_hidden().text_color(t.foreground)
+      .when(Boolean(W), (d) => d.w(W))
+      .child(h_flex().flex_none().gap(7).items_center().child(agentIcon(r.agent, 15))
+        .child(div().id(`quota-title-${r.id}`).max_w(Math.max(100, (W ?? 600) * 0.4)).truncate().tooltip(r.name).text_size(SECTION).font_semibold().whitespace_nowrap().child(r.name)));
+    if (email) row1.child(div().id(`usage-email-${r.id}`).min_w(0).truncate().text_size(BODY).text_color(t.muted).tooltip(email).child(email));
+    row1.child(div().flex_1())
+      .child(div().flex_none().whitespace_nowrap().font_family(MONO).text_size(FIGURE).font_semibold().child("0%"))
+      .child(div().flex_none().whitespace_nowrap().text_size(BODY).text_color(t.muted).child(reset));
+    const el = this.rowControl(t, `usage-ruler-${r.id}`, [r.name, "0%", reset, next].join(", "), () => { this.focus = r.agent; })
+      .flex_col().items_stretch().m(-1).rounded(4).child(row1);
+    const bar = h_flex().mt(3).h(BAR_H).flex_none().rounded(4).bg(t.hover).px(6).items_center().text_size(LABEL).text_color(t.muted).child(next);
+    return el.child(W ? bar.w(W) : bar).child(div().h(3 + TICKS_H).flex_none());
+  }
+
   // One limit: its name and where it stands; the bar (what each project ate, what this pace will
   // burn, what is spare, and today's even pace); the ruler of its days. W is its width; `quiet`
   // leaves out how old its reading is, when the ruler beside it says it.
   ruler(t, r, W, quiet = false) {
+    if (r.ended) return this.endedRuler(t, r, W);
     const b = r.block;
     const now = r.forecastAt ?? this.snap.at;
     // Claude's and Copilot's readings are not their own use's: old ones say so, and Copilot's

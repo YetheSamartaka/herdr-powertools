@@ -364,18 +364,38 @@ test("online permissions are independent, revocable and gated by the agent on ev
   assert.deepEqual(Array.from(mod.weekly()), []);
 });
 
+test("a Codex account keeps its five-hour row after that window has ended", async () => {
+  const acctA = acct(1), acctB = acct(2), week = { pct: 25, resets }, ended = now - HOUR_MS;
+  const saved = (account, acct, more) => ({ v: 1, source: "vscode", provider: "codex", account, label: "Codex · " + account, acct, at: now - 2 * HOUR_MS, week, ...more });
+  const shorts = async (codex, ...quotas) => {
+    const doc = { rows: [], quotas, codexLogin: { acct: acctA, since: null }, limits: { codex: { at: now, acct: acctA, week: { ...week, trail: [[now, 25]], samples: [[now, 25]] }, ...codex } } };
+    const mod = panel({}, { checking: () => false, settings: () => ({}), sh: async () => ({ code: 0, stdout: JSON.stringify(doc) }), exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+    await mod.collect(events().cx);
+    const section = mod.rulerSections(1200)[0];
+    return section.title !== "5 hours" ? null : Array.from(section.rows, row => Array.from(row, r => [r.agent, r.block.pct, r.ended ?? null]));
+  };
+  const live = { primary: { pct: 60, windowMinutes: 300, resets: now + HOUR_MS } }, over = { primary: { pct: 60, windowMinutes: 300, resets: ended } };
+  const b = saved("work", acctB, { fiveHour: { pct: 88, resets: ended } }), id = quotaId(b);
+  assert.deepEqual(await shorts(live, b), [[["codex", 60, null], [id, 0, ended]]]);
+  assert.deepEqual(await shorts(over, b), [[["codex", 0, ended], [id, 0, ended]]]);
+  // One that never had a five-hour window has no row for it, and one with nothing left waits for a reading.
+  assert.deepEqual(await shorts(live, saved("work", acctB)), [[["codex", 60, null]]]);
+  assert.deepEqual(await shorts(live, saved("work", acctB, { week: { pct: 25, resets: ended }, fiveHour: { pct: 88, resets: ended } })), [[["codex", 60, null]]]);
+});
+
 test("the settings mark one drawn row Primary, and switch no account while a tab changes it", async () => {
   const acctA = acct(1), acctB = acct(2), week = { pct: 10, resets };
   const saved = (account, acct) => ({ v: 1, source: "vscode", provider: "codex", account, acct, label: "Codex · " + account, at: now, week });
   const other = source => ({ v: 1, source, provider: "codex", account: "b", acct: acctB, at: now, week });
   const quotas = [other("pi"), other("omp"), saved("a", acctA), saved("b", acctB)], head = quotaId(quotas[1]);
   const state = { "agent-usage.limits": { quotas, codexLogin: acctA }, [subscriptions.CODEX_PRIMARY]: "acct:" + acctB };
-  const buttons = new Map(), ran = [], view = {}, node = new Proxy({}, { get: () => () => node }), el = () => node;
+  let answer = '{"ok":true}';
+  const buttons = new Map(), ran = [], marks = [], view = {}, node = new Proxy({}, { get: () => () => node }), el = () => node;
   const { subscriptionSettings } = functionsFrom(new URL("settings-subscriptions.js", import.meta.url),
     { ...mode, ...subscriptions, ...registry, h_flex: el, v_flex: el, section: el, pathRow: el, caption: el, row: el, toggle: el,
       button: (_t, id, label, click) => { buttons.set(id, { label, click }); return node; },
       shared: key => state[key], setShared: (key, value) => { state[key] = value; }, checking: () => false, settings: () => ({}),
-      exec: async (...call) => { ran.push(call); return { code: 0, stdout: '{"ok":true}' }; },
+      exec: async (...call) => { ran.push(call); marks.push(subscriptions.codexBusy(key => state[key])); return { code: 0, stdout: answer }; },
       home: () => "/demo", appHome: () => "/demo", app: () => null }, ["subscriptionSettings"]);
   const labels = () => { buttons.clear(); subscriptionSettings(view, {}); return [...buttons].filter(([id]) => id.startsWith("primary-")).map(([id, b]) => [id.slice(8), b.label]); };
   assert.deepEqual(labels(), [["codex", "Set primary"], [head, "Primary"]]);
@@ -388,6 +408,26 @@ test("the settings mark one drawn row Primary, and switch no account while a tab
   state[subscriptions.CODEX_BUSY] = { terminal: "t1", at: Date.now() - 200_000 };
   await use();
   assert.deepEqual([ran.length, view.codexSwitchError], [1, null]);
+  // The tab bar's menus wait for this change too, and no longer once it is done or has failed.
+  assert.deepEqual([marks, state[subscriptions.CODEX_BUSY]], [[true], null]);
+  state["agent-usage.pollSources"] = null;
+  answer = '{"ok":false,"error":"no"}';
+  await use();
+  assert.deepEqual([marks, state[subscriptions.CODEX_BUSY], view.codexSwitchError], [[true, true], null, "no"]);
+});
+
+test("a row an account is linked into keeps its own account, whichever is listed first", () => {
+  const source = (account, n) => ({ source: "vscode", provider: "codex", account, acct: acct(n), week: { pct: 1 } }), a = source("a", 1), b = source("b", 2);
+  assert.deepEqual([...subscriptions.codexRowAccts({ acct: acct(3), week: { pct: 1 } }, [a, b], { links: { [quotaId(a)]: quotaId(b) } })], [["codex", acct(3)], [quotaId(b), acct(2)]]);
+});
+
+test("a mark of a change ends by itself after the time it names, and only its own maker clears it", () => {
+  const state = {}, get = key => state[key], set = (key, value) => { state[key] = value; };
+  const free = subscriptions.markCodexBusy(get, set, 20_000), { at } = state[subscriptions.CODEX_BUSY];
+  assert.deepEqual([subscriptions.codexBusy(get, at + 19_000), subscriptions.codexBusy(get, at + 21_000)], [true, false]);
+  state[subscriptions.CODEX_BUSY] = { terminal: "t1", at: at + 1 };
+  free();
+  assert.equal(state[subscriptions.CODEX_BUSY].terminal, "t1");
 });
 
 test("a saved account keeps its row's account beside an online reading of another one", () => {
@@ -2233,6 +2273,7 @@ test("dashboard Hide names immediately masks saved Codex account labels and swit
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0][3], "D:\\Demo App\\mods\\agent-usage\\codex-switch.mjs");
   assert.equal(calls[0][1].timeout, 15000);
+  assert.equal(state[subscriptions.CODEX_BUSY], null); // marked while it ran, and free again
   // Readings stay attached to A, while local login state updated to B!
   assert.equal(mod.snap.acct.codex, acctA);
   assert.equal(mod.localCodexLogin(), acctB);

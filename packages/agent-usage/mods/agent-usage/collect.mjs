@@ -747,13 +747,15 @@ function codexLogin(home) {
 // then ([digest, from (null: always), to], oldest first), so a reading no full collection had seen
 // at the switch still reaches its own account (codexLate()). The switch's time is kept: a token
 // refresh moves auth.json later but keeps the account, and changes nothing. History kept before
-// accounts were recorded is the first account's (no `codexSince`). → whether `l` changed
+// accounts were recorded is the first account's (no `codexSince`). `codexLast` is the `last` of the
+// account signed in (codexLate()), for when it is left again. → whether `l` changed
 function codexAccount(l, login) {
   if (!login || l.codexAcct === login.acct) return false;
   if (l.codexAcct !== undefined) {
     const others = new Map(accountEntries(l.codexOthers));
-    others.set(l.codexAcct, { at: login.at, weeks: l.codexWeeks ?? {} });
+    others.set(l.codexAcct, { at: login.at, weeks: l.codexWeeks ?? {}, ...(l.codexLast && { last: l.codexLast }) });
     l.codexWeeks = plain(others.get(login.acct)?.weeks);
+    l.codexLast = others.get(login.acct)?.last;
     others.delete(login.acct);
     l.codexOthers = newestAccounts(others);
     l.codexPast = [...codexPast(l), [l.codexAcct, l.codexSince ?? null, login.at]].slice(-CODEX_PAST);
@@ -3879,7 +3881,9 @@ function joinCodexWeeks(weeks, windows, now) {
 // Joins the host transcripts' readings from before the switch to the account signed in now to the
 // weeks of the account signed in at their time (`codexPast`): the full collection before a switch
 // can be older than that account's last replies. One switched back to has them in the weeks in use.
-// A dev container's reading joins the kept account it names, whatever its time.
+// A dev container's reading joins the kept account it names, whatever its time. The newest one of an
+// account signed out now is kept beside its weeks (`last`): Codex Accounts Manager can have read that
+// account days before its last replies (readCodexAccounts()).
 // → whether `l` changed
 function codexLate(l, readings, now) {
   const past = codexPast(l);
@@ -3889,9 +3893,18 @@ function codexLate(l, readings, now) {
     if (!weeks || typeof weeks !== 'object') continue; // no longer among those kept
     const theirs = readings.filter((x) => (x.acct ? x.acct === acct
       : x.host && past.some(([a, from, to]) => a === acct && x.ts >= (from ?? -Infinity) && x.ts < to)));
-    if (joinCodexWeeks(weeks, codexResult(theirs, now).codexWindows, now).changed) changed = true;
+    const result = codexResult(theirs, now), last = acct !== l.codexAcct && codexLast(result.codexLimits);
+    if (joinCodexWeeks(weeks, result.codexWindows, now).changed) changed = true;
+    if (last && !(l.codexOthers[acct].last?.at >= last.at)) { l.codexOthers[acct].last = last; changed = true; }
   }
   return changed;
+}
+
+// A reading of codexResult() as a quota source has it: { at, week, fiveHour }, null without either.
+function codexLast(r) {
+  const of = (w, hours) => (w ? savedWindow(w.pct, w.resets, r.at, hours) : null);
+  const week = of(r?.week, 168), fiveHour = of([r?.primary, r?.secondary].find((w) => w?.windowMinutes === 300), 5);
+  return week || fiveHour ? { at: r.at, ...(week && { week }), ...(fiveHour && { fiveHour }) } : null;
 }
 
 // Claude's readings (`limits`, claudeLimits()'s, with its `others`) against what limits.json keeps
@@ -4051,7 +4064,9 @@ function savedWindow(pct, resets, at, hours) {
   if (resets > at + (hours * 60 + 5) * 60000) return null;
   return { pct, resets };
 }
-function readCodexAccounts(home, now, loginAcct = null, customHome = false) {
+// `others`: limits.json's `codexOthers`, whose newer reading of a signed-out account takes the place of
+// the index's. The signed-in one's is the built-in Codex row's.
+function readCodexAccounts(home, now, loginAcct = null, customHome = false, others = null) {
   let doc;
   try {
     const file = vscodeCodexIndex(home, customHome);
@@ -4101,6 +4116,12 @@ function readCodexAccounts(home, now, loginAcct = null, customHome = false) {
     const reading = { v: 1, source: 'vscode', provider: 'codex', account: unique, at: p.at,
       label: `Codex · ${shown}`, ...(p.week && { week: p.week }), ...(p.fiveHour && { fiveHour: p.fiveHour }) };
     if (acct) reading.acct = acct;
+    const last = acct && acct !== loginAcct ? plain(plain(others)[acct]).last : null;
+    if (last?.at > reading.at && last.at <= now && (last.week || last.fiveHour)) {
+      delete reading.week;
+      delete reading.fiveHour;
+      Object.assign(reading, structuredClone(last)); // its history is added to it (sampledWeek())
+    }
     // Additional sources identify the stored personal or work account by its email.
     if (typeof p.a.email === 'string' && p.a.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.a.email)) {
       reading.email = p.a.email;
@@ -4258,7 +4279,14 @@ function extraWeeks(l, agy, quotas, now) {
     for (const q of quotas) {
       const key = quotaKey(q);
       let entry = store[key] ??= { weeks: {}, samples: {} };
-      if (entry.at > q.at) continue; // An overlapping poll already saved a newer reading.
+      if (entry.at > q.at) { // A newer reading is saved already: only the earlier weeks are shown.
+        if (!q.acct || !entry.acct || entry.acct === q.acct) {
+          const same = Object.keys(entry.weeks).find((k) => Math.abs(Number(k) - (q.week?.resets ?? 0)) <= CODEX_JITTER_MS) ?? null;
+          const weeks = priorWeeks({ ...entry.weeks }, same, now);
+          if (weeks.length) q.weeks = weeks;
+        }
+        continue;
+      }
       // Another known account under the same slugs: its history starts over, so no trail or week
       // of the account before is shown for it. A reading or entry with no digest keeps the trail.
       if (q.acct && entry.acct && entry.acct !== q.acct) entry = store[key] = { weeks: {}, samples: {} };
@@ -4274,7 +4302,7 @@ function extraWeeks(l, agy, quotas, now) {
 
 const limitsState = (l) => ({
   v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeBare: l.claudeBare, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, claudeOthers: l.claudeOthers,
-  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {}, codexOthers: l.codexOthers, codexPast: l.codexPast,
+  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {}, codexOthers: l.codexOthers, codexLast: l.codexLast, codexPast: l.codexPast,
   agyWeeks: l.agyWeeks, agySamples: l.agySamples, agyBuckets: l.agyBuckets, quotaHistory: l.quotaHistory,
 });
 
@@ -4784,7 +4812,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
       if (r.changed) lchanged = true;
     }
     l.codexWeeks = xweeks;
-    const { quotas = [], quotasAt = now } = localQuotas();
+    const { quotas = [], quotasAt = now } = localQuotas(l.codexOthers);
     if (extraWeeks(l, agy, quotas, quotasAt)) lchanged = true;
     if (lchanged || ((key !== null || xkey !== null) && !exists(lfile))) writeAtomic(lfile, limitsState(l));
 
@@ -4868,11 +4896,12 @@ async function main(argv) {
   // may have saved a newer reading meanwhile. Without state, read at output time.
   const quotaDir = opt.quotas && !opt.agyLimits && path.join(home, '.local', 'state', 'herdr-usage', 'quotas');
   let imports;
-  const localQuotas = () => {
+  // The first caller under the lock passes the readings kept of Codex's other accounts.
+  const localQuotas = (codexOthers) => {
     if (!quotaDir) return {};
     if (!imports) {
       const quotasAt = opt.now ?? Date.now();
-      const quotas = [...readQuotas(quotaDir, quotasAt), ...(on('codex') ? readCodexAccounts(home, quotasAt, codexLogin(home)?.acct ?? null, customHome) : [])];
+      const quotas = [...readQuotas(quotaDir, quotasAt), ...(on('codex') ? readCodexAccounts(home, quotasAt, codexLogin(home)?.acct ?? null, customHome, codexOthers) : [])];
       imports = { quotasAt, ...(quotas.length && { quotas }) };
     }
     return imports;
@@ -4913,13 +4942,13 @@ async function main(argv) {
       try {
         fs.mkdirSync(stateDir, { recursive: true });
         withLock(stateDir, () => {
-          const { quotas = [], quotasAt = now } = localQuotas();
-          if (login) login = codexLogin(home); // under the lock: see history()
-          if (!limits && !agyLim && !quotas.length && !login) return;
           const lfile = path.join(stateDir, 'limits.json');
           const l = readState(lfile, () => ({ v: STATE_V, claudeWeeks: {}, codexWeeks: {} }));
+          if (login) login = codexLogin(home); // under the lock: see history()
+          const switched = codexAccount(l, login); // first: the account left is read from `codexOthers`
+          const { quotas = [], quotasAt = now } = localQuotas(l.codexOthers);
+          if (!limits && !agyLim && !quotas.length && !login) return;
           const claude = limits && claudeWeek(l, limits);
-          const switched = codexAccount(l, login);
           if (login) from = codexFrom(l, login);
           if (extraWeeks(l, agyLim, quotas, quotasAt) || claude?.changed || switched || (limits && claude.key !== null && !exists(lfile))) {
             writeAtomic(lfile, limitsState(l));

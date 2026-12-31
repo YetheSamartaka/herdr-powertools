@@ -9,12 +9,14 @@ export function codexRequest(view, cx) {
   if (!ask || view.codexBusy || checking()) return;
   view.codexBusy = true;
   cx.spawn(async cx => {
+    let marked = false;
     await cx.sleep(0);
     setShared("agent-usage.codexRequest", null);
     try {
       // One left from before a restart is not run.
       if (!(Date.now() - ask.at < 15_000)) return;
       setShared("agent-usage.codexBusy", { terminal: ask.terminal ?? null, at: Date.now() });
+      marked = true;
       const where = ask.terminal ? ["--terminal", ask.terminal] : ["--space", ask.space, "--argv", JSON.stringify(ask.argv)];
       const result = await exec("node", [`${appHome()}/mods/agent-usage/codex-tab.mjs`, "--acct", ask.acct, ...where], { timeout: 90_000 });
       const doc = JSON.parse(result.stdout || "{}");
@@ -26,7 +28,8 @@ export function codexRequest(view, cx) {
     } catch (error) {
       notify({ title: "Codex account", body: String(error?.message ?? error), level: "error", timeout: 12_000 });
     } finally {
-      setShared("agent-usage.codexBusy", null);
+      // Not the mark of a change Agent Usage itself is making.
+      if (marked) setShared("agent-usage.codexBusy", null);
       view.codexBusy = false;
       cx.notify();
     }

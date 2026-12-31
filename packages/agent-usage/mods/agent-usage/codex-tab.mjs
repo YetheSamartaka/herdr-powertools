@@ -20,8 +20,8 @@ const program = (cmd, args) => new Promise((done, stop) =>
   execFile(cmd, args, { env, windowsHide: true, timeout: 15_000, maxBuffer: 64_000_000 }, (error, stdout) => error ? stop(error) : done(stdout)));
 
 // The options Codex was started with. A chat id, a prompt and "resume" are left out.
-const VALUED = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "--enable", "--disable", "-C", "--cd", "--add-dir"]);
-const PLAIN = new Set(["--no-daemon", "--search", "--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen"]);
+const VALUED = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "--enable", "--disable", "--local-provider", "-C", "--cd", "--add-dir"]);
+const PLAIN = new Set(["--no-daemon", "--search", "--oss", "--strict-config", "--approve-for-me", "--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "--no-alt-screen"]);
 export function startOptions(argv) {
   const at = argv.findIndex(arg => /[\\/]codex(\.js|\.exe)?$|^codex(\.exe)?$/i.test(arg)), out = [];
   for (let i = at < 0 ? argv.length : at + 1; i < argv.length; i++) {
@@ -37,13 +37,15 @@ export const commandLine = (args, shell) => ["codex", ...args].map(arg => quoted
 // The chat id Codex prints as it closes, when the chat has a message. An earlier Codex in the same shell
 // can have left one too, and the text read while Codex ran is no help: on the alternate screen it has no
 // history. So only the rest of what Codex 0.180 prints ("Or run codex resume --all and select …") and the
-// prompt may follow it: a line, or more when it is the chat that was `open`.
+// prompt may follow it: a line, or more when it is the chat that was `open`. → the id, null when there is
+// none of this chat, false when more follows and no chat was found open: it can be this chat's or an old one
 export function closedChat(text, open = null) {
   const at = text.lastIndexOf(HINT);
   const [, id, after = ""] = (at < 0 ? "" : text.slice(at)).match(/codex resume ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})([^]*)/) ?? [];
   const rest = after.replace(/^\s*Or run codex resume [^\n]*/, "");
   if (!id || /(^|[\s>$#%❯])codex(\.exe)?(\s|$)/im.test(rest)) return null;
-  return id === open || rest.split("\n").filter(line => line.trim()).length <= 1 ? id : null;
+  if (id === open || rest.split("\n").filter(line => line.trim()).length <= 1) return id;
+  return open ? null : false;
 }
 
 export async function reopen({ terminal, acct, change, hc, chatOf = async () => null, wait = sleep }) {
@@ -75,6 +77,7 @@ export async function reopen({ terminal, acct, change, hc, chatOf = async () => 
   if (now.state !== "live") throw fail("The tab closed with Codex. Open the chat again with codex resume.");
   if (!closed(now)) throw fail("The account is changed, but Codex did not close. Close it yourself and run codex resume.");
   const chat = closedChat(await hc(["read", terminal, "--lines", "5000"]), open);
+  if (chat === false) throw fail("The account is changed and Codex is closed, but Herdr couldn’t tell which chat was open. Run codex resume in the tab and pick it.");
   const options = startOptions(start.foreground?.argv ?? []);
   await hc(["send", terminal, commandLine(chat ? [...options, "resume", chat] : options, now.foreground?.name ?? "")]);
   if (!await settle(runs, 20_000)) throw fail("The account is changed, but Codex did not start again. Look at the tab.");

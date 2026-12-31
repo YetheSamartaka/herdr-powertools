@@ -18,13 +18,20 @@ export const SIDEBAR_FORECAST = "agent-usage.sidebarForecast";
 export const HIDE_CODEX_EMAILS = "agent-usage.hideCodexEmails";
 // What a menu of the tab bar asks for ({ acct, name, at } with a terminal, or a space and argv), and the
 // change `tabs-names` runs for it ({ terminal, at }, codex-request.js): a menu's own work ends as it closes.
+// **Use this account** sets the second one too while it runs, with `ms`, how long it can take.
 export const CODEX_REQUEST = "agent-usage.codexRequest";
 export const CODEX_BUSY = "agent-usage.codexBusy";
-export const CODEX_WAIT = "A Codex tab is changing accounts. Wait until it has started, then try again.";
+export const CODEX_WAIT = "Codex is changing accounts. Wait a moment, then try again.";
 // Nothing else may change the login until that Codex has read it. Shared state is kept on disk, so a mark
 // left by a Herdr that quit meanwhile ends by itself, after the longest a change can take.
 export const codexBusy = (shared, now = Date.now()) =>
-  now - (shared(CODEX_BUSY)?.at ?? 0) < 100_000 || now - (shared(CODEX_REQUEST)?.at ?? 0) < 15_000;
+  now - (shared(CODEX_BUSY)?.at ?? 0) < (shared(CODEX_BUSY)?.ms ?? 100_000) || now - (shared(CODEX_REQUEST)?.at ?? 0) < 15_000;
+// Marks a change of the login of at most `ms`. → ends the mark, if it is still this one
+export function markCodexBusy(shared, setShared, ms) {
+  const at = Date.now();
+  setShared(CODEX_BUSY, { terminal: null, at, ms });
+  return () => { if (shared(CODEX_BUSY)?.at === at) setShared(CODEX_BUSY, null); };
+}
 const codexEnabled = shared => shared(CODEX_QUOTA_NETWORK) === true && agentOn(shared, "codex");
 // The owner's names for accounts, by account key (accountReader()).
 const NAME_MOST = 24;
@@ -227,9 +234,10 @@ export const primaryRow = (key, rows, quotas) =>
 export function codexRowAccts(codex, quotas, prefs) {
   const all = [...quotas, ...(prefs?.codexSources ?? [])];
   const rows = new Map(hasAcct(codex) ? [["codex", codex.acct]] : []), groups = sourceGroups({ codex }, all, prefs);
-  for (const q of all) {
+  // A row's own account first, then one of a source the owner linked into it.
+  for (const own of [true, false]) for (const q of all) {
     const { id } = groups.get(quotaId(q));
-    if (q.provider === "codex" && hasAcct(q) && !rows.has(id)) rows.set(id, q.acct);
+    if (q.provider === "codex" && hasAcct(q) && !rows.has(id) && (!own || id === quotaId(q))) rows.set(id, q.acct);
   }
   return rows;
 }

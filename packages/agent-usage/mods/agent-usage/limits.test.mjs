@@ -318,6 +318,16 @@ test("compact limits honor links, privacy, short durations, zeroes and independe
   assert.match(rows({}).at(-1).label, /private/);
 });
 
+test("a Codex account keeps its five-hour figure after that window has ended, as 0%", () => {
+  const over = { pct: 88, resets: now - H, windowMs: 5 * H, at: now - 2 * H }, week = { pct: 25, resets, at: now };
+  const saved = { v: 1, source: "vscode", provider: "codex", account: "work-1", label: "Codex · Work", at: now - 2 * H, week: { pct: 40, resets }, fiveHour: { pct: 88, resets: now - H } };
+  const rows = (claude, codex) => L.widgetRows(claude, codex, now, null, null, [saved]).map(r => r.figures);
+  assert.deepEqual(rows(null, { week, short: { ...over, pct: 60, resets: now + H } }), ["60% 5h, 25% W", "0% 5h, 40% W"]);
+  assert.deepEqual(rows(null, { week, short: over }), ["0% 5h, 25% W", "0% 5h, 40% W"]);
+  // One without a five-hour window has no figure for it, and Claude's ended one is left out as before.
+  assert.deepEqual(rows({ ...week, fiveHour: over }, { week }), ["25% W", "25% W", "0% 5h, 40% W"]);
+});
+
 test("widget figures use the selected Copilot Free balance and preserve non-five-hour short durations", () => {
   const start = now - DAY;
   const chat = { pct: 25, at: now, start, resets: now + 29 * DAY };

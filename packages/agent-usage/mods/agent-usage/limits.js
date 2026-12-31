@@ -351,8 +351,11 @@ function widgetFigureParts(q, now, fallback, selected = q) {
   const FIVE_HOURS = 5 * HOUR_MS;
   const live = (w) => w?.pct != null && w.resets > now ? Math.round(w.pct) : null;
   const liveFive = (w) => w && (w.windowMs ?? FIVE_HOURS) === FIVE_HOURS ? live(w) : null;
-  const fivePct = liveFive(q.fiveHour) ?? (q.shorts ?? []).map(liveFive).find((pct) => pct != null) ?? null;
+  let fivePct = liveFive(q.fiveHour) ?? (q.shorts ?? []).map(liveFive).find((pct) => pct != null) ?? null;
   const otherShort = fivePct == null ? (q.shorts ?? []).find((w) => live(w) != null && w.windowMs > 0) : null;
+  // A Codex account's window that has ended: nothing used until its next reply, as in the dashboard's row.
+  if (fivePct == null && !otherShort && codexAccountRow(q.id) && q.fiveHour?.pct != null
+    && (q.fiveHour.windowMs ?? FIVE_HOURS) === FIVE_HOURS && q.fiveHour.resets > 0 && q.fiveHour.resets <= now) fivePct = 0;
   const shortPct = fivePct ?? (otherShort ? live(otherShort) : null);
   const shortUnit = fivePct != null ? "5h" : otherShort ? dur(otherShort.windowMs) : null;
   const weekPct = live(q.week);

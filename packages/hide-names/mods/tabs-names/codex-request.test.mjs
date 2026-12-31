@@ -34,7 +34,10 @@ test("a new tab passes its space and command", async () => {
 
 test("an old request is dropped, and a failure is said and leaves the sign-in shown", async () => {
   const old = setup({ acct: "b", terminal: "t1", at: Date.now() - 60_000 }, {});
+  old.store["agent-usage.codexBusy"] = { terminal: null, at: 5, ms: 20_000 };
   await old.go();
+  // The mark of a change Agent Usage makes itself stays.
+  assert.equal(old.store["agent-usage.codexBusy"].at, 5);
   assert.deepEqual([old.calls.length, old.store["agent-usage.codexRequest"]], [0, null]);
   const failed = setup({ acct: "b", terminal: "t1", at: Date.now() }, { ok: false, switched: false, error: "Codex is busy." });
   await failed.go();

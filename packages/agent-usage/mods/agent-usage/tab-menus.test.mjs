@@ -58,6 +58,16 @@ test("a hidden account is left out of both menus, but not from the menu of a cha
   }
 });
 
+test("an account linked into a row that is only hidden from the sidebar is left out too", async () => {
+  const links = { "agent-usage.quotaLinks": { "q:codex:vscode:c": "q:codex:vscode:b" } };
+  for (const hidden of [{ "acct:b": true }, { "q:codex:vscode:b": true }]) {
+    const s = setup({ state: { ...links, "agent-usage.sidebarHidden": hidden }, found: { acct: "a" } });
+    assert.deepEqual(s.rows(await s.tab()).map(r => r[1]), ["personal@example.com"]);
+  }
+  const shown = setup({ state: links, found: { acct: "a" } });
+  assert.equal(shown.rows(await shown.tab()).length, 3);
+});
+
 test("a busy chat, or a switch under way, dims the other accounts", async () => {
   for (const options of [{ status: "working" }, { status: "blocked" }, { state: { "agent-usage.codexBusy": { terminal: "t9", at: Date.now() } } }]) {
     const s = setup({ ...options, found: { acct: "a" } }), menu = await s.tab();

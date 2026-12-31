@@ -524,9 +524,14 @@ export default class Spaces extends View {
     });
   }
 
+  // A space's folder on its machine, for its menu: its repo's top one, else where it is.
+  folder(w, g) {
+    return g?.top ?? spaceLocations([w], panes()).locations.get(w.id).cwd;
+  }
+
   // A local space's project, for the app actions offered by its menu.
   project(w, g) {
-    const folder = g?.top ?? spaceLocations([w], panes()).locations.get(w.id).cwd;
+    const folder = this.folder(w, g);
     return folder && !w.machine ? { path: folder, dir: true, on: null } : null;
   }
 
@@ -1384,7 +1389,7 @@ export default class Spaces extends View {
         this.aimAt(w, at, at.first && upper ? "before" : "after", cx);
       })
       .on_mouse_up("left", (_e, cx) => this.release(cx, (d) => { if (d.row === w.id) run("space.select", { id: w.id }); }))
-      .on_mouse_down("right", () => this.menu("space", { id: w.id, git: g ? (g.linked ? "linked" : "main") : null, nested: Boolean(tree), kids: tree ? [] : at.kids, open: this.project(w, g), stacks: own.map((s) => ({ ...s, acting: this.acting[s.id] ?? null })), on: w.machine ?? null, local: !w.machine }))
+      .on_mouse_down("right", () => this.menu("space", { id: w.id, git: g ? (g.linked ? "linked" : "main") : null, nested: Boolean(tree), kids: tree ? [] : at.kids, open: this.project(w, g), path: this.folder(w, g), stacks: own.map((s) => ({ ...s, acting: this.acting[s.id] ?? null })), on: w.machine ?? null, local: !w.machine }))
       .child(
         h_flex()
           .gap(MARK_GAP)

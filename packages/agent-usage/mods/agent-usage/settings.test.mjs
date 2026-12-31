@@ -518,6 +518,7 @@ function drawing(more = {}) {
     agents: () => [], app: () => null, checking: () => false,
     quotaPrefs: () => ({ hidden: {}, sidebarHidden: {}, codexPrimary: "codex" }),
     quotaId: q => `q:${q.provider}:${q.source}:${q.account ?? ""}`,
+    codexKey: (id, acct) => acct ? "acct:" + acct : id, sidebarHides: () => false, primaryRow: () => "codex", canSwitchTo: () => true,
     codexAccountRow: id => id === "codex" || (typeof id === "string" && id.startsWith("q:codex:")),
     withCodexLogin: (codex, loginAcct) => !loginAcct ? codex : !codex ? { acct: loginAcct } : (codex.acct ? codex : { ...codex, acct: loginAcct }),
     ...more });

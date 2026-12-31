@@ -197,6 +197,35 @@ export function rowNames(native, quotas, prefs, groups) {
   return shown;
 }
 
+// Primary and Hide in sidebar belong to an account, and an account's row changes when the login does:
+// they are saved as `acct:<digest>`, or as the row's id while its account is unknown. A row id saved
+// for a source that names its account stands for that account.
+export const codexKey = (id, acct) => acct ? "acct:" + acct : id;
+const isCodexKey = (key, id, acct, quotas) => {
+  const of = key.startsWith("acct:") ? key.slice(5) : quotas.find(q => quotaId(q) === key)?.acct;
+  return of && acct ? of === acct : key === id;
+};
+export const sidebarHides = (hidden, id, acct, quotas) =>
+  Object.keys(hidden ?? {}).some(key => hidden[key] === true && isCodexKey(key, id, acct, quotas));
+export function withSidebarHidden(hidden, id, acct, quotas, hide) {
+  const rest = Object.entries(hidden ?? {}).filter(([key]) => !isCodexKey(key, id, acct, quotas));
+  return Object.fromEntries(hide ? [...rest, [codexKey(id, acct), true]] : rest);
+}
+// The row of the saved Primary among `rows` ([id, acct]), else the signed-in one: the account can be gone.
+export const primaryRow = (key, rows, quotas) =>
+  rows.find(([id, acct]) => isCodexKey(key, id, acct, quotas))?.[0] ?? "codex";
+// The account of each Codex row that names one, by row id.
+export function codexRowAccts(codex, quotas, prefs) {
+  const rows = new Map(hasAcct(codex) ? [["codex", codex.acct]] : []), groups = sourceGroups({ codex }, quotas, prefs);
+  for (const q of quotas) {
+    const { id } = groups.get(quotaId(q));
+    if (q.provider === "codex" && hasAcct(q) && !rows.has(id)) rows.set(id, q.acct);
+  }
+  return rows;
+}
+// Only the Codex Accounts Manager keeps a sign-in to switch to.
+export const canSwitchTo = (acct, quotas) => quotas.some(q => q.provider === "codex" && q.source === "vscode" && q.acct === acct);
+
 // The group of every source (quotaId → { id, how }), in the owner's order: a link that still
 // resolves wins ("link"), and a self-link keeps the source on its own ("self"). Else a source
 // with an account digest joins a group known to read that account ("auto"): the built-in row of

@@ -141,6 +141,15 @@ test("a Codex that uses another folder is refused, and one that names the usual 
   assert.deepEqual(await to(codexDir + path.sep), { ok: true });
 });
 
+test("a CODEX_HOME that is the usual folder by another name is switched", async (t) => {
+  const { home } = fixture(t);
+  const codexDir = path.join(home, ".codex"), real = path.join(home, "dotfiles-codex");
+  fs.renameSync(codexDir, real);
+  fs.symlinkSync(real, codexDir, "junction"); // Windows lets every account make one.
+  assert.deepEqual(await switchCodexAccount(digest("acct-work"), { home, customHome: true, codexHome: real }), { ok: true });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(real, "auth.json"), "utf8")).tokens.account_id, "acct-work");
+});
+
 test("a write that fails leaves no copy of the sign-in behind", async (t) => {
   const { home } = fixture(t);
   const codexDir = path.join(home, ".codex"), authPath = path.join(codexDir, "auth.json");

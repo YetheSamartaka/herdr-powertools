@@ -31,7 +31,7 @@ import { fromCache, codexLast, codexPick, sampledCodexWeek, widgetRows, limitRow
 import * as C from "./controls.js";
 import { agentIcon } from "./usage-icon.js";
 import { QUOTA_AGENTS, quotaAgentsOn } from "./usage-agents.js";
-import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral, withCodexLogin } from "./subscriptions.js";
+import { quotaPrefs, beginCheck, beginClaudeCheck, beginCodexCheck, POLL_SOURCES, settingsSources, collectedAt, mergeAgy, codexFiveHour, ompFlags, MISTRAL_LOGIN, logInToMistral, withCodexLogin, codexRowAccts, sidebarHides } from "./subscriptions.js";
 import { WEEK_MS } from "./pace.js";
 import { runLocal } from "./local-run.js";
 import { sh } from "./sh.js";
@@ -352,7 +352,7 @@ export default class Glance {
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
         !on("codex") ? null : checkCodex ? Promise.all([tail, step]).then(([file, d]) => {
-          return this.readCodex(id, file, d?.codexLogin);
+          return this.readCodex(id, file, d?.codexLogin, d?.quotas);
         }) : this.codex,
         checkAgy ? this.readAgy() : this.agy,
       ]);
@@ -416,7 +416,9 @@ export default class Glance {
       on("agy") && prefs.online ? this.agy : null, this.quotas, prefs, on("copilot") ? this.online : [], on("mistral") ? this.mistral : null);
     if (this.role !== "side" || makeRows !== widgetRows) return rows;
     const hidden = prefs.sidebarHidden ?? {};
-    return rows.filter((r) => hidden[r.agent] !== true);
+    if (!Object.keys(hidden).length) return rows;
+    const accts = codexRowAccts(on("codex") ? withCodexLogin(this.codex, this.codexLoginAcct) : null, this.quotas, prefs);
+    return rows.filter((r) => !sidebarHides(hidden, r.agent, accts.get(r.agent), this.quotas));
   }
 
   updateShown(now) {
@@ -515,7 +517,7 @@ export default class Glance {
   // out, a later one is the login's. Without it (no limits step) the file's reading names no
   // account. The snapshot's has the collection's own. Readings of two known accounts never combine:
   // the newer stands, and what was kept between polls of the other goes.
-  async readCodex(id, file, login) {
+  async readCodex(id, file, login, quotas = this.quotas) {
     let snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
     if (!usageOn()) return null;
     if (!snap) {
@@ -525,6 +527,21 @@ export default class Glance {
     if (file && login?.since != null && !(file.at >= login.since)) file = null;
     const fileAcct = file && typeof login?.acct === "string" ? login.acct : null;
     const differ = (x, y) => Boolean(x && y && x !== y);
+    // Another account's reading from before the switch to this login leaves the row to the login's
+    // saved one. Without a saved one it stays, under its own account. So does one from after the
+    // switch: it is a connected machine's.
+    const saved = login?.since != null && (quotas ?? []).some(q => q.provider === "codex" && q.acct && q.acct === login.acct);
+    const left = (acct, at) => saved && differ(login.acct, acct) && !(at >= login.since);
+    const shown = this.codex;
+    const shownLeft = Boolean(shown) && left(shown.acct, Math.max(shown.at ?? 0, shown.week?.at ?? 0, ...(shown.shorts ?? []).map(x => x?.at ?? 0)));
+    const snapLeft = Boolean(snap) && left(snap.acct, snap.at);
+    if (snapLeft) snap = null;
+    // The row still says whose it is, here and in Settings, so the saved reading joins it.
+    if ((shownLeft || snapLeft) && !file?.week && !file?.short && (shownLeft || !shown) && !snap) {
+      this.codexKeep = {};
+      this.codexKeepAcct = login.acct;
+      return { week: null, shorts: [], short: null, acct: login.acct };
+    }
     if (file && snap && differ(fileAcct, snap.acct)) {
       if ((file.at ?? 0) >= (snap.at ?? 0)) snap = null;
       else file = null;
@@ -534,7 +551,7 @@ export default class Glance {
       this.codexKeep = {};
       this.codexKeepAcct = acct;
     }
-    const prev = this.codex && !differ(this.codex.acct, acct) ? this.codex : null;
+    const prev = shown && !shownLeft && !differ(shown.acct, acct) ? shown : null;
     if (!file?.week && !file?.short && (!snap?.at || prev?.week?.at > snap.at)) return prev;
     const from = {};
     const pick = (k, a, b) => {

@@ -4045,8 +4045,9 @@ const usedPercent = (remaining, raw) => {
   if (Number.isFinite(remaining) && remaining >= 0 && remaining <= 100) return Math.round((100 - remaining) * 100) / 100;
   return null;
 };
-function liveWindow(pct, resets, at, now, hours) {
-  if (pct == null || !Number.isSafeInteger(resets) || resets <= now || resets <= at) return null;
+// One that ended since stays, as in a quota file: its account waits for a reading, and can still be switched to.
+function savedWindow(pct, resets, at, hours) {
+  if (pct == null || !Number.isSafeInteger(resets) || resets <= at) return null;
   if (resets > at + (hours * 60 + 5) * 60000) return null;
   return { pct, resets };
 }
@@ -4065,12 +4066,12 @@ function readCodexAccounts(home, now, loginAcct = null, customHome = false) {
     const at = Number.isSafeInteger(a.lastQuotaAt) ? a.lastQuotaAt : null;
     if (!at || at < 1e12 || at > now) continue;
     const raw = q.rawData?.rate_limit;
-    const week = q.weeklyWindowPresent === false ? null : liveWindow(
+    const week = q.weeklyWindowPresent === false ? null : savedWindow(
       usedPercent(q.weeklyPercentage, raw?.secondary_window?.used_percent),
-      epochMs(q.weeklyResetTime ?? raw?.secondary_window?.reset_at), at, now, 168);
-    const fiveHour = q.hourlyWindowPresent === false ? null : liveWindow(
+      epochMs(q.weeklyResetTime ?? raw?.secondary_window?.reset_at), at, 168);
+    const fiveHour = q.hourlyWindowPresent === false ? null : savedWindow(
       usedPercent(q.hourlyPercentage, raw?.primary_window?.used_percent),
-      epochMs(q.hourlyResetTime ?? raw?.primary_window?.reset_at), at, now, 5);
+      epochMs(q.hourlyResetTime ?? raw?.primary_window?.reset_at), at, 5);
     if (!week && !fiveHour) continue;
     // A name can be an address too: its label shows also while emails are hidden.
     const given = typeof a.accountName === 'string' ? a.accountName.trim() : '';

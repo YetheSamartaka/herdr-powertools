@@ -51,7 +51,7 @@ import { collectorPath, runLocal, runLocalScript } from "./local-run.js";
 import { prepareRemote, runRemote } from "./remote-run.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, rulesSig, seen as seenList } from "./model-rules.js";
 import { AGENTS as AGENT_LIST, AGENT_IDS, QUOTA_AGENT_IDS, agentOf, agentsOn, COLLECT_DEVCONTAINERS, onlineSupport } from "./usage-agents.js";
-import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin } from "./subscriptions.js";
+import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo } from "./subscriptions.js";
 import { simpleMode, modeRevision } from "./usage-mode.js";
 import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
@@ -1313,21 +1313,26 @@ export default class Usage extends View {
     const w = this.reading().weeks;
     if (this.focus === "agy") return this.weekly().find(id => id.startsWith("agy:")) ?? this.reading().worst;
     if (this.focus && w[this.focus] && this.weekly().includes(this.focus)) return this.focus;
-    const primary = quotaPrefs(shared).codexPrimary;
-    if (primary && w[primary] && this.weekly().includes(primary)) return primary;
+    const primary = this.primaryCodex();
+    if (w[primary] && this.weekly().includes(primary)) return primary;
     return this.reading().worst;
+  }
+
+  // The row of the account marked Primary: a switch can move the account to another row.
+  primaryCodex() {
+    const quotas = this.snap?.quotas ?? [];
+    const ids = ["codex", ...quotas.filter((q) => q?.provider === "codex").map(quotaId)];
+    return primaryRow(quotaPrefs(shared).codexPrimary, ids.map((id) => [id, this.codexRowAcct(id)]), quotas);
   }
 
   setCodexPrimary(id) {
     if (!codexAccountRow(id)) return;
-    setShared(CODEX_PRIMARY, id);
+    setShared(CODEX_PRIMARY, codexKey(id, this.codexRowAcct(id)));
     this.focus = id;
   }
 
   showInSidebar(id) {
-    const next = { ...(shared(SIDEBAR_HIDDEN) ?? {}) };
-    delete next[id];
-    setShared(SIDEBAR_HIDDEN, next);
+    setShared(SIDEBAR_HIDDEN, withSidebarHidden(shared(SIDEBAR_HIDDEN), id, this.codexRowAcct(id), this.snap?.quotas ?? [], false));
   }
 
   // Local Codex login digest on this computer, kept separate from the selected reading's account
@@ -1394,8 +1399,11 @@ export default class Usage extends View {
       this.switchedCodex = { acct, at };
       setShared(POLL_SOURCES, { ...shared(POLL_SOURCES), codexLogin: acct, codexLoginAt: at, codexSwitchAt: at });
       this.switchNote = "Codex now uses this account. Restart open Codex sessions.";
-      cx.notify();
-      await this.collect(cx);
+      // A collection under way can have read the login before the switch: collect again after it.
+      cx.spawn(async (cx) => {
+        while (this.busy && this.active()) await cx.sleep(500);
+        await this.collect(cx);
+      });
     } catch (error) {
       this.switchError = String(error?.message ?? error);
     } finally {
@@ -1406,14 +1414,15 @@ export default class Usage extends View {
 
   hideFromSidebar(id) {
     if (!codexAccountRow(id)) return;
-    setShared(SIDEBAR_HIDDEN, { ...(shared(SIDEBAR_HIDDEN) ?? {}), [id]: true });
+    setShared(SIDEBAR_HIDDEN, withSidebarHidden(shared(SIDEBAR_HIDDEN), id, this.codexRowAcct(id), this.snap?.quotas ?? [], true));
   }
 
   codexAccountControls(t, id) {
     if (!codexAccountRow(id)) return null;
     const prefs = quotaPrefs(shared);
-    const primary = prefs.codexPrimary === id;
-    const hidden = prefs.sidebarHidden?.[id] === true;
+    const acct = this.codexRowAcct(id), quotas = this.snap?.quotas ?? [];
+    const primary = this.primaryCodex() === id;
+    const hidden = sidebarHides(prefs.sidebarHidden, id, acct, quotas);
     const chip = (key, label, action, on = false) => C.control(t, key, (cx) => { cx.stop_propagation(); action(cx); }, {
       name: label, hover: (st) => st.bg(t.hover).text_color(t.foreground),
     }).flex_none().px(6).py(1).rounded(4).text_size(11).cursor_pointer()
@@ -1423,12 +1432,19 @@ export default class Usage extends View {
     const switching = this.switchBusy === id;
     const switchLabel = signedIn ? "Signed in" : switching ? "Switching…" : "Use this account";
     return h_flex().flex_none().gap(6).items_center()
-      .child(chip(`usage-switch-${id}`, switchLabel, (cx) => {
+      .when(signedIn || Boolean(acct && canSwitchTo(acct, quotas)), (el) => el.child(chip(`usage-switch-${id}`, switchLabel, (cx) => {
         if (!signedIn && !switching) cx.spawn(async (cx) => this.useCodexAccount(id, cx));
-      }, signedIn).tooltip(signedIn ? "Codex is signed in to this account" : "Make this the Codex account on this computer"))
+      }, signedIn).tooltip(signedIn ? "Codex is signed in to this account" : "Make this the Codex account on this computer")))
       .child(chip(`usage-primary-${id}`, primary ? "Primary" : "Set primary", () => this.setCodexPrimary(id), primary))
       .child(chip(`usage-sidebar-${id}`, hidden ? "Show in sidebar" : "Hide in sidebar",
         () => hidden ? this.showInSidebar(id) : this.hideFromSidebar(id), hidden));
+  }
+
+  // The ruler of a Codex account that has its controls: its week, or its first one without a week.
+  hasAccountControls(r) {
+    if (!codexAccountRow(r.agent)) return false;
+    const own = this.reading().rulers.filter((x) => x.agent === r.agent);
+    return r === (own.find((x) => x.week) ?? own[0]);
   }
 
   // How old Claude's reading is (or another agent's), in ms (null without one).
@@ -1547,7 +1563,7 @@ export default class Usage extends View {
         const block = (r, width, quiet = false) => {
           const col = v_flex().flex_none().child(this.ruler(t, r, width, quiet));
           // Half-width Codex rows have no room for the account actions beside the percentage.
-          if (r.week && codexAccountRow(r.agent)) col.child(this.codexAccountControls(t, r.agent).mt(4).h(CODEX_CONTROLS_H));
+          if (this.hasAccountControls(r)) col.child(this.codexAccountControls(t, r.agent).mt(4).h(CODEX_CONTROLS_H));
           return col;
         };
         let line;
@@ -1564,7 +1580,10 @@ export default class Usage extends View {
         drawn++;
       });
     }
-    for (const agent of waiting) el.child(this.quotaRow(t, agent, "Awaiting reading"));
+    for (const agent of waiting) {
+      el.child(this.quotaRow(t, agent, "Awaiting reading"));
+      if (codexAccountRow(agent)) el.child(this.codexAccountControls(t, agent).mt(4).h(CODEX_CONTROLS_H));
+    }
     if (this.switchError) el.child(div().pt(6).text_size(BODY).text_color(t.ansi1).child(this.switchError));
     else if (this.switchNote) el.child(div().pt(6).text_size(BODY).text_color(t.muted).child(this.switchNote));
     return el;
@@ -1600,7 +1619,12 @@ export default class Usage extends View {
     if (step !== 2) return list.map((r) => [r]);
     const pair = (items) => {
       const rows = [];
-      for (let i = 0; i < items.length; i += 2) rows.push(items.slice(i, i + 2));
+      const together = (i) => Boolean(items[i]?.balance && items[i + 1]?.balance) && items[i].agent === items[i + 1].agent;
+      for (let i = 0; i < items.length;) {
+        const n = together(i + 1) && !together(i) ? 1 : 2;
+        rows.push(items.slice(i, i + n));
+        i += n;
+      }
       return rows;
     };
     const first = list.findIndex((r) => codexAccountRow(r.agent));
@@ -1609,7 +1633,7 @@ export default class Usage extends View {
     const before = list.slice(0, first);
     const after = list.slice(first).filter((r) => !codexAccountRow(r.agent));
     // An odd leftover before Codex can take the next odd leftover after it, without splitting Chat from Completions.
-    if (before.length % 2 === 1 && after.length % 2 === 1) before.push(after.shift());
+    if (before.length % 2 === 1 && after.length % 2 === 1 && !after[0].balance) before.push(after.shift());
     return [...pair(before), ...pair(codex), ...pair(after)];
   }
 
@@ -2835,8 +2859,8 @@ export default class Usage extends View {
     const clamp = (v, a, b) => Math.max(a, Math.min(b, Math.round(v)));
     const sections = this.rulerSections(W - 2 * PAD);
     const n = sections.reduce((sum, section) => sum + section.rows.length, 0);
-    const waitingH = this.reading().waiting.length * NAME_H;
-    const codexRows = sections.reduce((sum, section) => sum + section.rows.filter((row) => row.some((r) => r.week && codexAccountRow(r.agent))).length, 0);
+    const waitingH = this.reading().waiting.reduce((sum, id) => sum + NAME_H + (codexAccountRow(id) ? CODEX_CONTROLS_H + 4 : 0), 0);
+    const codexRows = sections.reduce((sum, section) => sum + section.rows.filter((row) => row.some((r) => this.hasAccountControls(r))).length, 0);
     const rulersH = n ? n * RULER_H + (n - 1) * RULER_GAP + sections.length * (SECTION_H + 2) + Math.max(0, sections.length - 1) * 8 + codexRows * (CODEX_CONTROLS_H + 4) + waitingH : waitingH || NAME_H + 12;
     const earlier = this.earlierGroups().length + this.earlierMonths().length > 0;
     const yearOne = W >= YEAR_ONE_ROW;

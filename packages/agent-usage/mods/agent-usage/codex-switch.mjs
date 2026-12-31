@@ -48,6 +48,11 @@ function readFile(file, { follow = false, maxBytes = 8_000_000 } = {}) {
   }
 }
 
+// Two names of one folder, through a link, are the same folder.
+const realPath = (dir) => {
+  try { return fs.realpathSync(dir); } catch { return path.resolve(dir); }
+};
+
 const parse = (text) => {
   try { return JSON.parse(text); } catch { return null; }
 };
@@ -183,7 +188,7 @@ export async function switchCodexAccount(digest, { home = os.homedir(), customHo
   if (!DIGEST.test(digest ?? "")) return { ok: false, error: "That Codex account is not saved." };
   const codexDir = path.join(home, ".codex");
   // Agent Usage reads the login and the sessions in ~/.codex only: a Codex that uses another folder would not see the switch.
-  if (codexHome?.trim() && path.relative(codexDir, codexHome.trim()) !== "") {
+  if (codexHome?.trim() && path.relative(realPath(codexDir), realPath(codexHome.trim())) !== "") {
     return { ok: false, error: "Codex uses another folder here (CODEX_HOME). Sign in with Codex itself to change accounts." };
   }
   return withSwitchLock(codexDir, () => {

@@ -1,7 +1,7 @@
 import { h_flex, v_flex, InputState } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, home, run, settings, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, OMP_QUOTAS, OMP_QUOTA_NETWORK, ACCOUNT_NAMES, agentOn, agentOf } from "./usage-agents.js";
-import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, hasReading } from "./subscriptions.js";
+import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, hasReading, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import * as C from "./controls.js";
 import { button, caption, input, pathRow, row, section, toggle } from "./settings-ui.js";
@@ -191,7 +191,11 @@ export function subscriptionSettings(view, t, cx) {
   // Each source says which app it is, also under a name its account has. One with its own row has
   // that row's account, or none where the row holds two.
   const account = id => known.get(id) ?? (groups.get(id)?.id === id ? null : accountOf(sources.get(id)));
-  const name = id => subscriptionName(id, prefs.masked, accountName(prefs.names, account(id)));
+  // A saved Codex account's own id has a part of its email: its label stands instead.
+  const name = id => {
+    const own = accountName(prefs.names, account(id)), q = sources.get(id);
+    return !own && !prefs.masked && q?.source === "vscode" && q.label ? q.label : subscriptionName(id, prefs.masked, own);
+  };
   // The field closes when its row is another account's now, or names are hidden: Escape then has
   // nothing to go back from (settings.js, hasStep()).
   if (view.naming && (prefs.masked || known.get(view.naming.id)?.key !== view.naming.key)) view.naming = null;
@@ -234,14 +238,15 @@ export function subscriptionSettings(view, t, cx) {
   const visibility = id => labeledSwitch(t, "visible-" + id, "Show", "Show " + name(id) + " on the " + views,
     prefs.hidden[id] !== true, () => change(HIDDEN_QUOTAS, id, !prefs.hidden[id]));
   const sidebarVisibility = id => !codexAccountRow(id) ? null : labeledSwitch(t, "sidebar-" + id, "Sidebar",
-    "Show " + name(id) + " in the usage sidebar", prefs.sidebarHidden?.[id] !== true, () => {
-      const next = { ...(shared(SIDEBAR_HIDDEN) ?? {}) };
-      if (next[id] === true) delete next[id];
-      else next[id] = true;
-      setShared(SIDEBAR_HIDDEN, next);
+    "Show " + name(id) + " in the usage sidebar", !sidebarHides(prefs.sidebarHidden, id, acctOf(id), quotas), () => {
+      const live = shared(SIDEBAR_HIDDEN);
+      setShared(SIDEBAR_HIDDEN, withSidebarHidden(live, id, acctOf(id), quotas, !sidebarHides(live, id, acctOf(id), quotas)));
     });
+  const acctOf = id => (id === "codex" ? codexRowAcct() : sources.get(id)?.acct) ?? null;
+  const isPrimary = id => id === primaryRow(prefs.codexPrimary,
+    ["codex", ...[...sources.keys()].filter(sid => codexAccountRow(sid))].map(sid => [sid, acctOf(sid)]), quotas);
   const primaryChoice = id => !codexAccountRow(id) ? null : button(t, "primary-" + id,
-    prefs.codexPrimary === id ? "Primary" : "Set primary", () => setShared(CODEX_PRIMARY, id), null, prefs.codexPrimary === id);
+    isPrimary(id) ? "Primary" : "Set primary", () => setShared(CODEX_PRIMARY, codexKey(id, acctOf(id))), null, isPrimary(id));
   const loginAcct = () => localCodexLogin;
   const codexRowAcct = () => {
     const fromNative = typeof value("codex")?.acct === "string" && value("codex").acct ? value("codex").acct : null;
@@ -258,6 +263,7 @@ export function subscriptionSettings(view, t, cx) {
     const login = loginAcct();
     const signedIn = Boolean(login && q.acct === login);
     if (signedIn) return button(t, "switch-" + id, "Signed in", () => {}, null, true);
+    if (!canSwitchTo(q.acct, quotas)) return null;
     return button(t, "switch-" + id, view.codexSwitchBusy === id ? "Switching…" : "Use this account", cx => {
       if (checking() || view.codexSwitchBusy) return;
       view.codexSwitchBusy = id;

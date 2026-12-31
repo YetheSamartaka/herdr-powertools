@@ -68,6 +68,9 @@ test('VS Code Codex accounts become separate quota readings without tokens', t =
   assert.equal(renamed.account, kept);
   // The label shows while emails are hidden, so it is never an address.
   assert.equal(renamed.label, 'Codex · work');
+  // Ended windows wait for a reading: the account is still there to switch to.
+  const [ended] = run(now + 8 * day, '--limits', '--no-state').quotas;
+  assert.deepEqual([ended.account, ended.week.pct], [kept, 90]);
 });
 
 test('an explicit --home ignores XDG_CONFIG_HOME for the VS Code Codex index', t => {

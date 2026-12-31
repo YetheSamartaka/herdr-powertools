@@ -96,6 +96,8 @@ test('Claude helper reads the same account and cache files it checked even after
         const file = files.get(info?.mtimeMs);
         if (file) {
           files.delete(info.mtimeMs);
+          // Windows can rename an open file but can refuse to overwrite it.
+          fs.renameSync(file, file + '.previous');
           fs.renameSync(file + '.next', file);
         }
         return info;

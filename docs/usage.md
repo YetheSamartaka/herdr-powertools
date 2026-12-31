@@ -75,7 +75,7 @@ With the Hide Names package too, whose tab bar the Power Tools layout uses, a Co
 
 Both make that account the Codex login on this computer, as **Use this account** does, with the same limits. Tabs already open keep the account they started with. Codex renews its sign-in after some days and can then refuse in a tab whose account is no longer the signed-in one: reopen the chat with its account. Agent Usage counts the replies of every open tab for the signed-in account, so with two accounts in use at once their figures can mix.
 
-An account you hide in the settings, on the dashboard or only in the sidebar is left out of both menus, also when you hid the row you linked it into. The built-in **Codex** row is the exception: an account linked into it stays in the menus while only that row is hidden. A tab that runs on it still shows it.
+An account you hide in the settings, on the dashboard or only in the sidebar is left out of both menus, also when you hid the row you linked it into. The built-in **Codex** row is the exception: an account linked into it stays in the menus while only that row is hidden. The right-click menu of a tab that runs on a hidden account still shows it.
 
 **Copy session ID**, in the right-click menu of a Claude Code, Codex, Grok or Antigravity tab, copies one line to paste into another agent: the session’s ID, how to open it (a `codex://threads/…` link, or the command that resumes it) and the path of its transcript. The link and the path work on this computer only. For a Codex tab it needs Node.js 22.13 or later (23.4 or later of version 23), which can read Codex’s own records; with an older one the menu says **Not found**.
 

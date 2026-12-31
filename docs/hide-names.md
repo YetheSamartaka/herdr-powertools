@@ -8,7 +8,7 @@ For a screenshot or a screen share: Cmd+Shift+H (or "Hide names / Show names" in
 
 When a space has two or more tabs, the down arrow after **+** lists them. A check marks the current tab. The list uses the same made-up names as the tab bar while names are hidden.
 
-With Agent Usage installed, the **+** menu and the right-click menu of an agent’s tab also offer [the saved Codex accounts and Copy session ID](usage.md#codex-accounts-in-the-tab-bar).
+With Agent Usage installed and on, the **+** menu and the right-click menu of a Claude Code, Codex, Grok or Antigravity tab on this computer also offer [the saved Codex accounts and Copy session ID](usage.md#codex-accounts-in-the-tab-bar).
 
 What stays as it is:
 

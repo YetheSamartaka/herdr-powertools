@@ -1339,11 +1339,11 @@ export default class Usage extends View {
   }
 
   // The row of the account marked Primary: a switch can move the account to another row. Only a row that
-  // is drawn: a source merged or linked into another one has none.
+  // is drawn: a source merged or linked into another one has none, nor has Codex itself without a reading.
   primaryCodex() {
     const quotas = this.snap?.quotas ?? [], prefs = quotaPrefs(shared), { weeks, codex } = this.reading();
-    const accts = codexRowAccts(codex, quotas, prefs), ids = Object.keys(weeks).filter((id) => id !== "codex" && codexAccountRow(id));
-    return primaryRow(prefs.codexPrimary, ["codex", ...ids].map((id) => [id, this.codexRowAcct(id) ?? (id === "codex" ? null : accts.get(id))]), quotas);
+    const accts = codexRowAccts(codex, quotas, prefs), ids = Object.keys(weeks).filter(codexAccountRow);
+    return primaryRow(prefs.codexPrimary, ids.map((id) => [id, this.codexRowAcct(id) ?? (id === "codex" ? null : accts.get(id))]), quotas);
   }
 
   setCodexPrimary(id) {

@@ -398,6 +398,20 @@ test("a Codex account keeps its five-hour row after that window has ended", asyn
   assert.deepEqual(await shorts(live, saved("work", acctB, { week: { pct: 25, resets: ended }, fiveHour: { pct: 88, resets: ended } })), [[["codex", 60, null]]]);
 });
 
+test("a saved account marked Primary is the chart's while the signed-in one has no reading", async () => {
+  const acctA = acct(1), acctB = acct(2);
+  const b = { v: 1, source: "vscode", provider: "codex", account: "work", label: "Codex · Work", acct: acctB, at: now, week: { pct: 15, resets } };
+  const shown = async codex => {
+    const state = { [subscriptions.CODEX_PRIMARY]: "acct:" + acctB };
+    const doc = { rows: [], quotas: [b], codexLogin: { acct: acctA, since: null }, limits: { ...codex, claude: { at: now, week: { pct: 95, resets, trail: [[now, 95]], samples: [[now, 95]] } } } };
+    const mod = panel(state, { checking: () => false, settings: () => ({}), sh: async () => ({ code: 0, stdout: JSON.stringify(doc) }), exec: async () => ({ code: 0, stdout: JSON.stringify(doc) }) });
+    await mod.collect(events().cx);
+    return [mod.primaryCodex(), mod.focused()];
+  };
+  assert.deepEqual(await shown({}), [quotaId(b), quotaId(b)]);
+  assert.deepEqual(await shown({ codex: { at: now, acct: acctA, week: { pct: 25, resets, trail: [[now, 25]], samples: [[now, 25]] } } }), [quotaId(b), quotaId(b)]);
+});
+
 test("the settings mark one drawn row Primary, and switch no account while a tab changes it", async () => {
   const acctA = acct(1), acctB = acct(2), week = { pct: 10, resets };
   const saved = (account, acct) => ({ v: 1, source: "vscode", provider: "codex", account, acct, label: "Codex · " + account, at: now, week });

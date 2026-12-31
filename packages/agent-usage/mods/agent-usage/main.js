@@ -1,7 +1,8 @@
 // Usage: will the agents' limits last, and what is eating them; then where the usage went over
 // 24 hours, 7 days, 30 days or everything on record; then the year. Opened as a dialog
 // (`mod.open {name: "agent-usage"}`, the palette's "Usage", Cmd+Shift+U). The same mod is the sidebar
-// widget (props `{ role: "side" }`, glance.js) and its limits dialog in Simple mode (compact.js).
+// widget (props `{ role: "side" }`, glance.js), its limits dialog in Simple mode (compact.js) and two
+// menus of the tab bar (tab-menus.js).
 // Tokens are the unit; dollars
 // are a side figure (Codex's an estimate, marked "≈").
 //
@@ -55,6 +56,7 @@ import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReadin
 import { simpleMode, modeRevision } from "./usage-mode.js";
 import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
+import { TabMenu, NewTabMenu } from "./tab-menus.js";
 
 const currentKey = enabled => collectionKey(enabled, quotaPrefs(shared));
 // Imported views without Codex's: the built-in row's and every Codex file's (codexViewsOf()).
@@ -425,6 +427,11 @@ export default class Usage extends View {
     if (role === "settings") {
       this.preferences = new UsageSettings();
       this.preferences.init(p, cx);
+      return;
+    }
+    if (role === "tab" || role === "new-tab") {
+      this.menu = role === "tab" ? new TabMenu() : new NewTabMenu();
+      this.menu.init(p, cx);
       return;
     }
     if (role === "side") {
@@ -2922,6 +2929,7 @@ export default class Usage extends View {
   render(cx) {
     if (this.glance) return this.glance.render(cx);
     if (this.preferences) return this.preferences.render(cx);
+    if (this.menu) return this.menu.render();
     if (this.redirect) return div().size_0();
     if (this.disabled || this.obsolete || !this.currentMode()) {
       if (!this.closing && !checking()) {

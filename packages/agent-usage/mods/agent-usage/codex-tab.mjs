@@ -1,0 +1,111 @@
+// Run a tab's Codex on a saved account. Codex reads its login once, when it starts, so tabs already
+// open keep the account they have.
+//   node codex-tab.mjs --acct <digest> --space <id> --argv <json>   a new tab
+//   node codex-tab.mjs --acct <digest> --terminal <t7>              the same chat, reopened in its tab
+// Prints { ok, switched, terminal?, fresh? } or { ok: false, switched, error }; never tokens or addresses.
+import { execFile } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { switchCodexAccount } from "./codex-switch.mjs";
+
+export const LABEL = "codex.account";
+const HINT = "To continue this session, run:";
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const fail = message => Object.assign(new Error(message), { say: true });
+
+// Without these hc marks the text as another terminal's message.
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^HC_(SCOPE|TERMINAL_)/.test(name)));
+const program = (cmd, args) => new Promise((done, stop) =>
+  execFile(cmd, args, { env, windowsHide: true, timeout: 15_000, maxBuffer: 64_000_000 }, (error, stdout) => error ? stop(error) : done(stdout)));
+
+// The options Codex was started with. A chat id, a prompt and "resume" are left out.
+const VALUED = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "--enable", "--disable", "-C", "--cd", "--add-dir"]);
+const PLAIN = new Set(["--no-daemon", "--search", "--full-auto", "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--no-alt-screen"]);
+export function startOptions(argv) {
+  const at = argv.findIndex(arg => /[\\/]codex(\.js|\.exe)?$|^codex(\.exe)?$/i.test(arg)), out = [];
+  for (let i = at < 0 ? argv.length : at + 1; i < argv.length; i++) {
+    if (VALUED.has(argv[i]) && i + 1 < argv.length) out.push(argv[i], argv[++i]);
+    else if (PLAIN.has(argv[i]) || /^--[a-z-]+=/.test(argv[i]) && VALUED.has(argv[i].split("=")[0])) out.push(argv[i]);
+  }
+  return out.includes("--no-daemon") ? out : ["--no-daemon", ...out];
+}
+
+const quoted = (arg, powershell) => /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", powershell ? "''" : "'\\''")}'`;
+export const commandLine = (args, shell) => ["codex", ...args].map(arg => quoted(arg, /powershell|pwsh/i.test(shell))).join(" ");
+
+// The chat id Codex prints as it closes. `before`: the text while it ran, which can hold an older one.
+export function closedChat(before, after) {
+  const count = text => text.split(HINT).length;
+  if (count(after) <= count(before)) return null;
+  return after.slice(after.lastIndexOf(HINT)).match(/codex resume ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/)?.[1] ?? null;
+}
+
+export async function reopen({ terminal, acct, change, hc, wait = sleep }) {
+  if (!/^t[0-9a-z]+$/i.test(terminal ?? "")) throw fail("Only Codex on this computer can change accounts here.");
+  const get = async () => JSON.parse(await hc(["get", terminal, "--json"]));
+  const runs = info => info.status?.app === "codex";
+  // "error" is a turn that failed, as at a usage limit: the time a change is wanted most.
+  const busy = info => ["working", "blocked"].includes(info.status?.state);
+  const start = await get();
+  if (start.state !== "live" || !runs(start)) throw fail("Codex is not running in that tab any more.");
+  if (busy(start)) throw fail("Codex is busy. Wait until it finishes or answer its question, then try again.");
+  const before = await hc(["read", terminal, "--lines", "5000"]);
+  await change();
+  let now = start;
+  const settle = async (test, ms) => {
+    for (let left = ms; left > 0; left -= 300) {
+      await wait(300);
+      now = await get();
+      if (now.state !== "live" || test(now)) return test(now);
+    }
+    return false;
+  };
+  const closed = info => !runs(info) && info.foreground?.name !== start.foreground?.name;
+  // The first presses close a dialog and clear a draft, if there is one.
+  for (let press = 0; press < 3; press++) {
+    await hc(["keys", terminal, "ctrl+c"]);
+    if (await settle(closed, 3000) || now.state !== "live" || busy(now)) break;
+  }
+  if (now.state !== "live") throw fail("The tab closed with Codex. Open the chat again with codex resume.");
+  if (!closed(now)) throw fail("The account is changed, but Codex did not close. Close it yourself and run codex resume.");
+  const chat = closedChat(before, await hc(["read", terminal, "--lines", "5000"]));
+  const options = startOptions(start.foreground?.argv ?? []);
+  await hc(["send", terminal, commandLine(chat ? [...options, "resume", chat] : options, now.foreground?.name ?? "")]);
+  if (!await settle(runs, 20_000)) throw fail("The account is changed, but Codex did not start again. Look at the tab.");
+  await hc(["label", terminal, `${LABEL}=${acct}`, `codex.pid=${now.foreground?.pid ?? ""}`]);
+  return { terminal, fresh: !chat };
+}
+
+export async function open({ space, argv, acct, change, hc, app, wait = sleep }) {
+  await change();
+  const made = JSON.parse(await app(["do", "tab.new", "--space", space, "--argv", JSON.stringify(argv)]));
+  if (!made.terminal) throw fail(made.error ?? "Couldn’t open the tab.");
+  // Codex reads the login as it starts: nothing may change it before that.
+  for (let left = 20_000; left > 0; left -= 300) {
+    await wait(300);
+    const info = JSON.parse(await hc(["get", made.terminal, "--json"]));
+    if (info.state !== "live") break;
+    // It reports its trust question too. The label holds for this Codex only (agent-session.mjs).
+    if (info.status?.app === "codex" || info.reported) { await hc(["label", made.terminal, `${LABEL}=${acct}`, `codex.pid=${info.foreground?.pid ?? ""}`]); break; }
+  }
+  return { terminal: made.terminal };
+}
+
+async function main() {
+  const value = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] ?? null; };
+  const acct = value("--acct"), hc = args => program("hc", args), app = args => program("herdr-app", args);
+  let switched = false;
+  const change = async () => {
+    const result = await switchCodexAccount(acct);
+    if (!result.ok) throw fail(result.error);
+    switched = true;
+  };
+  try {
+    const terminal = value("--terminal");
+    const done = terminal ? await reopen({ terminal, acct, change, hc }) : await open({ space: value("--space"), argv: JSON.parse(value("--argv")), acct, change, hc, app });
+    console.log(JSON.stringify({ ok: true, switched, ...done }));
+  } catch (error) {
+    console.log(JSON.stringify({ ok: false, switched, error: error?.say ? error.message : "Couldn’t change the Codex account." }));
+  }
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

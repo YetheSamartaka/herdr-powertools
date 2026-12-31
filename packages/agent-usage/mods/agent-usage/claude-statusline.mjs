@@ -4,7 +4,7 @@
 // node and a script path) rather than a .cmd or .bat shell launcher.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -140,6 +140,16 @@ function fields(wins) {
   return out;
 }
 
+// Another session can replace the file. Get its metadata and contents from the same open file.
+function withFile(file, read) {
+  const fd = openSync(file, 'r');
+  try {
+    return read(fd, fstatSync(fd));
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // The account Claude Code is signed in to, as Agent Usage names it: a digest of its
 // `oauthAccount.accountUuid`, never the id, and `plan`, one of that id with its organization
 // (`organizationUuid`; the formula of collect.mjs's planDigest()), null when the file names none.
@@ -149,20 +159,21 @@ function fields(wins) {
 // Unreadable (half written by Claude Code): the cache's, read again next time.
 function account(old) {
   const file = join(process.env.CLAUDE_CONFIG_DIR || homedir(), '.claude.json');
-  let st;
-  try { st = statSync(file); } catch { return { acctFrom: null }; }
-  const from = [st.mtimeMs, st.size, st.ino];
-  // A cache from before plans were recorded (an `acct` without `plan`) doesn't say: read the file.
-  if (Array.isArray(old?.acctFrom) && from.every((x, i) => old.acctFrom[i] === x) && (!digest(old.acct) || 'plan' in old)) {
-    return digest(old.acct) ? { ...named(old), acctFrom: from } : { acctFrom: from };
-  }
   try {
-    const { accountUuid: id, organizationUuid: org } = JSON.parse(readFileSync(file, 'utf8'))?.oauthAccount ?? {};
-    if (typeof id !== 'string' || !id) return { acctFrom: from };
-    const hash = (s) => createHash('sha256').update('agent-usage-account:claude:' + s).digest('hex');
-    const o = typeof org === 'string' ? org.trim().toLowerCase() : '';
-    return { acct: hash(id), plan: o ? hash(`${id}|org:${o}`) : null, acctFrom: from };
-  } catch {
+    return withFile(file, (fd, st) => {
+      const from = [st.mtimeMs, st.size, st.ino];
+      // A cache from before plans were recorded (an `acct` without `plan`) doesn't say: read the file.
+      if (Array.isArray(old?.acctFrom) && from.every((x, i) => old.acctFrom[i] === x) && (!digest(old.acct) || 'plan' in old)) {
+        return digest(old.acct) ? { ...named(old), acctFrom: from } : { acctFrom: from };
+      }
+      const { accountUuid: id, organizationUuid: org } = JSON.parse(readFileSync(fd, 'utf8'))?.oauthAccount ?? {};
+      if (typeof id !== 'string' || !id) return { acctFrom: from };
+      const hash = (s) => createHash('sha256').update('agent-usage-account:claude:' + s).digest('hex');
+      const o = typeof org === 'string' ? org.trim().toLowerCase() : '';
+      return { acct: hash(id), plan: o ? hash(`${id}|org:${o}`) : null, acctFrom: from };
+    });
+  } catch (error) {
+    if (error.code === 'ENOENT') return { acctFrom: null };
     return old ? { ...named(old), ...('acctFrom' in old && { acctFrom: old.acctFrom }) } : {};
   }
 }
@@ -177,7 +188,13 @@ function save(reading, session, apiMs) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     let old = null, text = null, at = 0;
-    try { at = Math.round(statSync(file).mtimeMs); text = readFileSync(file, 'utf8'); old = JSON.parse(text); } catch {}
+    try {
+      withFile(file, (fd, st) => {
+        at = Math.round(st.mtimeMs);
+        text = readFileSync(fd, 'utf8');
+        old = JSON.parse(text);
+      });
+    } catch {}
     const now = Date.now();
     const id = typeof session === 'string' && session ? createHash('sha256').update(session).digest('hex').slice(0, 16) : null;
     const api = Number.isFinite(apiMs) && apiMs >= 0 ? apiMs : null;

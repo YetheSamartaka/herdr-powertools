@@ -71,6 +71,49 @@ test('Claude helper writes just the fields the existing limits poll reads, inclu
   assert.deepEqual(fs.readdirSync(path.dirname(cache)), ['.usage-cache.json']);
 });
 
+test('Claude helper reads the same account and cache files it checked even after replacement', t => {
+  const { home, cache, run } = fixture(t);
+  const config = path.join(home, '.claude.json');
+  const login = id => JSON.stringify({ oauthAccount: { accountUuid: id } });
+  fs.writeFileSync(config, login('first'));
+  run([statusline], said('a', 60, 40, 1000));
+  const first = JSON.parse(fs.readFileSync(cache, 'utf8')).acct;
+  fs.writeFileSync(config, login('second'));
+
+  // Give each file a distinct time so the hook can replace it just after the check.
+  fs.utimesSync(config, 1700000000, 1700000000);
+  fs.utimesSync(cache, 1700000100, 1700000100);
+  fs.writeFileSync(config + '.next', login('third'));
+  fs.writeFileSync(cache + '.next', '{}');
+  const hook = path.join(home, 'replace.cjs');
+  fs.writeFileSync(hook, `
+    const fs = require('node:fs');
+    const files = new Map([[1700000000000, ${JSON.stringify(config)}], [1700000100000, ${JSON.stringify(cache)}]]);
+    for (const name of ['statSync', 'fstatSync']) {
+      const stat = fs[name];
+      fs[name] = (...args) => {
+        const info = stat(...args);
+        const file = files.get(info?.mtimeMs);
+        if (file) {
+          files.delete(info.mtimeMs);
+          // Windows can rename an open file but can refuse to overwrite it.
+          fs.renameSync(file, file + '.previous');
+          fs.renameSync(file + '.next', file);
+        }
+        return info;
+      };
+    }
+    require('node:module').syncBuiltinESMExports();
+  `);
+  run(['--require', hook, statusline], said('a', 10, 5, 2000));
+  assert.equal(fs.existsSync(config + '.next'), false);
+  assert.equal(fs.existsSync(cache + '.next'), false);
+  const saved = JSON.parse(fs.readFileSync(cache, 'utf8'));
+  assert.equal(saved.acct, createHash('sha256').update('agent-usage-account:claude:second').digest('hex'));
+  assert.equal(saved.accounts[first].sevenDay, 60);
+  assert.equal(saved.accounts[first].at, 1700000100000);
+});
+
 test('Claude helper names the account by its digest, reading .claude.json again only when it changed', t => {
   const { home, cache, run } = fixture(t);
   const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');

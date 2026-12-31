@@ -1,12 +1,63 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 #
-# CodeRabbit reviews drafts too. The repository is public, so it runs on CodeRabbit's
-# free open-source plan. It reads AGENTS.md and CLAUDE.md as review guidelines by itself; the
-# Herdr manual that CLAUDE.md imports lives in a Herdr home, outside the repository, so the
-# rules from it that reviews need most are repeated below.
+# CodeRabbit reads AGENTS.md and CLAUDE.md automatically. The Herdr manual lives
+# outside the repository, so the rules for Herdr scripts are repeated below.
 
 language: "en-US"
 tone_instructions: "Be concise and direct. Only raise what the author should change; skip praise and restating the diff."
+
+knowledge_base:
+  code_guidelines:
+    # Keep these paths in step with the mod table in AGENTS.md.
+    filePatterns:
+      - files: "docs/agents/design.md"
+        applyTo: "packages/*/mods/**/*.js, keys.json, keys.windows.json"
+      - files: "docs/agents/usage.md"
+        applyTo: "packages/agent-usage/**"
+      - files: "docs/agents/back-forward.md"
+        applyTo: "packages/back-and-forward/**"
+      - files: "docs/agents/database-explorer.md"
+        applyTo: "packages/database-explorer/**"
+      - files: "docs/agents/editor-links.md"
+        applyTo: "packages/file-editor/mods/editor-links/**"
+      - files: "docs/agents/file-editor.md"
+        applyTo: "packages/file-editor/mods/file-editor/**"
+      - files: "docs/agents/files-actions.md"
+        applyTo: "packages/file-explorer/**"
+      - files: "docs/agents/git-diff.md"
+        applyTo: "packages/git-diff/**"
+      - files: "docs/agents/git-panel.md"
+        applyTo: "packages/git-panel/**"
+      - files: "docs/agents/go-to.md"
+        applyTo: "packages/go-to/**"
+      - files: "docs/agents/go-to-file.md"
+        applyTo: "packages/go-to-file/**"
+      - files: "docs/agents/hide-names.md"
+        applyTo: >-
+          packages/hide-names/mods/*-names/**, packages/*/mods/*/alias.js,
+          packages/agent-usage/mods/**/*.js, packages/back-and-forward/mods/**/*.js,
+          packages/go-to/mods/**/*.js, packages/mark-agents-unread/mods/**/*.js,
+          packages/powertools-settings/mods/**/*.js, packages/spaces-sidebar/mods/**/*.js
+      - files: "docs/agents/holiday-goodies.md"
+        applyTo: "packages/hide-names/mods/holiday-goodies/**, packages/hide-names/mods/*/goodie.js"
+      - files: "docs/agents/issues.md"
+        applyTo: "packages/issues/**"
+      - files: "docs/agents/machine-stats.md"
+        applyTo: "packages/machine-stats/**"
+      - files: "docs/agents/agents-unread.md"
+        applyTo: "packages/mark-agents-unread/**"
+      - files: "docs/agents/pane-menu.md"
+        applyTo: "packages/pane-menu/**"
+      - files: "docs/agents/powertools-settings.md"
+        applyTo: "packages/powertools-settings/**"
+      - files: "docs/agents/project-search.md"
+        applyTo: "packages/project-search/**"
+      - files: "docs/agents/quick-actions.md"
+        applyTo: "packages/quick-actions/**"
+      - files: "docs/agents/spaces-sidebar.md"
+        applyTo: "packages/spaces-sidebar/**"
+      - files: "docs/agents/spotify-mini.md"
+        applyTo: "packages/spotify-mini/**"
 
 reviews:
   profile: "chill"
@@ -18,6 +69,7 @@ reviews:
   auto_review:
     enabled: true
     drafts: true
+    auto_pause_after_reviewed_commits: 10
     base_branches:
       - "main"
   path_filters:
@@ -32,6 +84,13 @@ reviews:
         keys, email addresses, personal names (except the copyright line in NOTICE), home or
         project paths such as /Users/... or /Volumes/..., machine, host, client or project names.
         This holds for code, notes, key bindings, JSON fixtures and commit messages.
+    - path: "packages/**"
+      instructions: |
+        Check shared files against COPIES in docs/check-shared.py. All copies must match.
+        Edit controls.js in database-explorer and the USAGE_PANEL files in agent-usage.
+        Use the script's --sync-controls or --sync-usage option to refresh the copies.
+        Check changes to behavior or stored state against the mod's notes in docs/agents/.
+        Update those notes for such changes and the feature page for changes users see.
     - path: "packages/**/mods/**/*.js"
       instructions: |
         These are Herdr mods: JavaScript that describes native GPUI elements through gpui-kit and
@@ -45,11 +104,26 @@ reviews:
         - A script run on this computer goes through sh() from sh.js, never exec("sh", ...),
           so it works on Windows. exec("sh", ...) with `on` (another machine) may stay.
         - Top-level module code has no side effects on globalThis.
-        - The helpers kept identical in several mods (alias.js, fieldkeys.js, remote.js,
-          external-apps.js, app-config.js, shortcut.js, git-guard.js, sh.js) change in every
-          copy together; AGENTS.md lists which mods hold each one.
-        - A change to what a mod does, where its state lives, or its "Behavior to preserve"
-          comes with an update to the mod's notes in docs/agents/.
+        - init() checks checking() before starting helpers or writing files during herdr-app check.
+    - path: "**/*.mjs"
+      instructions: |
+        For non-test modules, check which runtime loads the file. Node helpers can use Node
+        APIs. Modules imported by Herdr must also work without Node. Check command arguments,
+        paths with spaces, timeouts and cleanup after a child process fails. Flag credentials
+        or private session data exposed in logs or errors.
+    - path: "packages/database-explorer/helper/**/*.go"
+      instructions: |
+        Check that the helper uses the selected database and respects read-only requests.
+        Distinguish SQL entered by the user from queries built by the helper. Check how
+        the helper quotes identifiers and binds values for each database. Check cancellation,
+        resource cleanup and file identity on both Windows and Unix. Keep credentials out
+        of command arguments, logs and errors.
+    - path: "**/*.py"
+      instructions: |
+        Check subprocess arguments and error handling. For scripts that copy, replace or
+        delete files, check the target directory and how links are handled. Preserve user
+        settings and unrelated mods during installs and syncs. Check Windows paths in
+        scripts that run on Windows.
     - path: "packages/**/*.test.mjs"
       instructions: |
         Tests run under `node --test` on macOS, Linux and Windows. Flag what assumes a Unix
@@ -57,9 +131,10 @@ reviews:
         A test that runs git must drop every GIT_ environment variable first.
     - path: "layouts/herdr-powertools.json"
       instructions: |
-        A clone of Herdr's `main` layout. Every block must name a mod of this repository. A block
-        whose mod ships in an optional package must be hideable by a layout option's `set`, or
-        Herdr leaves the layout out of the picker when that package is missing.
+        Every mod reference must name a mod in this repository. Keep the pane_gaps option's
+        set so Herdr checks optional dependencies. If a mod ships in an optional package,
+        hide its block in the file or use an option's set to hide it or an ancestor. Keep
+        spotify-status, machine-stats, usage-side, database and issues hidden by default.
     - path: "keys.windows.json"
       instructions: |
         Windows shortcuts. No plain Ctrl+letter in `global` (terminal programs use them) and no
@@ -68,3 +143,5 @@ reviews:
       instructions: |
         Check that the text matches what the code in the same pull request does. Each thing is
         said once: what holds for every feature belongs in the README's "The same everywhere".
+        Check that each new or renamed file in docs/agents/ has a filePatterns entry
+        in .coderabbit.yaml that applies it to the right files.

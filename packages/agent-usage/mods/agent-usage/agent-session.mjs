@@ -38,30 +38,39 @@ export function accountAt(at, limits, login) {
   return (limits.codexPast ?? []).findLast(([, from, to]) => at >= (from ?? -Infinity) && at < to)?.[0] ?? null;
 }
 
-async function codex(home, pids, argv) {
+// The records of a process are kept after it ends, and its pid is used again: one from before `pid`
+// started is another process's. `ps` gives whole seconds.
+const since = (all, pid) => Math.floor((all.get(pid)?.start || 0) / 1000);
+const own = (all, pid, at) => !at || at >= since(all, pid) * 1000;
+
+async function codex(home, pids, all, argv) {
   const dir = path.join(home, ".codex");
+  const open = [];
   let id = null, file = null;
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const newest = name => list(dir).filter(f => new RegExp(`^${name}_\\d+\\.sqlite$`).test(f)).sort((a, b) => parseInt(b.split("_")[1]) - parseInt(a.split("_")[1]))[0];
-    const logs = new DatabaseSync(path.join(dir, newest("logs")), { readOnly: true }), state = new DatabaseSync(path.join(dir, newest("state")), { readOnly: true });
-    // The chat this process wrote about last. A helper's chat has another source.
-    const rows = pids.flatMap(pid => logs.prepare("select thread_id id, max(ts) at from logs where thread_id is not null and process_uuid like ? group by thread_id").all(`pid:${pid}:%`));
+    const read = name => { const db = new DatabaseSync(path.join(dir, newest(name)), { readOnly: true }); open.push(db); return db; };
+    const logs = read("logs"), state = read("state");
+    // The chat this process wrote about last (`ts` is in seconds). A helper's chat has another source.
+    const rows = pids.flatMap(pid => logs.prepare("select thread_id id, max(ts) at from logs where thread_id is not null and process_uuid like ? and ts >= ? group by thread_id").all(`pid:${pid}:%`, since(all, pid)));
+    // Codex writes its first lines some 10 s after it starts. Until then it is in the chat it was told to resume.
+    const resumed = argv.join(" ").match(new RegExp(`\\bresume\\s+(${UUID})`))?.[1];
+    if (!rows.length && resumed) rows.push({ id: resumed, at: 0 });
     for (const row of rows.sort((a, b) => b.at - a.at)) {
       const thread = state.prepare("select rollout_path file, source from threads where id = ?").get(row.id);
       if (thread && ["cli", "vscode"].includes(thread.source)) { id = row.id; file = thread.file; break; }
     }
-  } catch {}
-  id ??= argv.join(" ").match(new RegExp(`\\bresume\\s+(${UUID})`))?.[1] ?? null;
+  } catch {} finally { for (const db of open) db.close(); }
   return id && { app: "Codex", id, link: `codex://threads/${id}`, file };
 }
-function claude(home, pids) {
-  const id = pids.map(pid => json(path.join(home, ".claude", "sessions", `${pid}.json`))?.sessionId).find(Boolean);
+function claude(home, pids, all) {
+  const id = pids.map(pid => [pid, json(path.join(home, ".claude", "sessions", `${pid}.json`))]).find(([pid, s]) => s?.sessionId && own(all, pid, s.startedAt))?.[1].sessionId;
   const root = path.join(home, ".claude", "projects");
   return id && { app: "Claude Code", id, link: `claude --resume ${id}`, file: first(list(root).map(dir => path.join(root, dir, `${id}.jsonl`))) };
 }
-function grok(home, pids) {
-  const id = json(path.join(home, ".grok", "active_sessions.json"))?.find(s => pids.includes(s.pid))?.session_id;
+function grok(home, pids, all) {
+  const id = json(path.join(home, ".grok", "active_sessions.json"))?.find(s => pids.includes(s.pid) && own(all, s.pid, Date.parse(s.opened_at)))?.session_id;
   const root = path.join(home, ".grok", "agent-host", "projects");
   return id && { app: "Grok", id, link: `grok --resume ${id}`, file: first(list(root).map(dir => path.join(root, dir, "agent-transcripts", id, `${id}.jsonl`))) };
 }
@@ -89,7 +98,7 @@ export const reference = chat => [`${chat.app} session ${chat.id}`, chat.link, c
 export async function look(terminal, { home = os.homedir(), hc = args => run("hc", args), table = processes } = {}) {
   const info = JSON.parse(await hc(["get", terminal, "--json"])), app = info.status?.app, pid = info.foreground?.pid ?? info.pid;
   const all = await table(), pids = family(all, info.pid ?? pid);
-  const chat = app === "codex" ? await codex(home, pids, info.foreground?.argv ?? []) : app === "claude-code" ? claude(home, pids) : app === "grok" ? grok(home, pids) : app === "antigravity" ? await antigravity(home, pids) : null;
+  const chat = app === "codex" ? await codex(home, pids, all, info.foreground?.argv ?? []) : app === "claude-code" ? claude(home, pids, all) : app === "grok" ? grok(home, pids, all) : app === "antigravity" ? await antigravity(home, pids) : null;
   let acct = null;
   if (app === "codex") {
     // The label is of the Codex that codex-tab.mjs started: another one in the same shell has another pid.

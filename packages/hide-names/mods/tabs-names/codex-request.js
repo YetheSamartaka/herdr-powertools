@@ -14,13 +14,13 @@ export function codexRequest(view, cx) {
     try {
       // One left from before a restart is not run.
       if (!(Date.now() - ask.at < 15_000)) return;
-      setShared("agent-usage.codexBusy", { terminal: ask.terminal ?? null });
+      setShared("agent-usage.codexBusy", { terminal: ask.terminal ?? null, at: Date.now() });
       const where = ask.terminal ? ["--terminal", ask.terminal] : ["--space", ask.space, "--argv", JSON.stringify(ask.argv)];
       const result = await exec("node", [`${appHome()}/mods/agent-usage/codex-tab.mjs`, "--acct", ask.acct, ...where], { timeout: 90_000 });
       const doc = JSON.parse(result.stdout || "{}");
-      // Agent Usage shows the new sign-in at once.
+      // Agent Usage shows the new sign-in at once. The time counts too: a collection can have read the one before.
       const at = Date.now(), poll = shared("agent-usage.pollSources") ?? {};
-      if (doc.switched && poll.codexLogin !== ask.acct) setShared("agent-usage.pollSources", { ...poll, codexLogin: ask.acct, codexLoginAt: at, codexSwitchAt: at });
+      if (doc.switched) setShared("agent-usage.pollSources", { ...poll, codexLogin: ask.acct, codexLoginAt: at, codexSwitchAt: at });
       if (!doc.ok) throw new Error(doc.error ?? "Couldn’t change the Codex account.");
       if (ask.terminal) notify({ title: `Codex now uses ${ask.name}`, body: doc.fresh ? "There was no chat to reopen, so a new one started." : "The same chat is open again.", level: "success" });
     } catch (error) {

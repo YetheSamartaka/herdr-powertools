@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { switchCodexAccount } from "./codex-switch.mjs";
+import { look } from "./agent-session.mjs";
 
 export const LABEL = "codex.account";
 const HINT = "To continue this session, run:";
@@ -33,23 +34,28 @@ export function startOptions(argv) {
 const quoted = (arg, powershell) => /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", powershell ? "''" : "'\\''")}'`;
 export const commandLine = (args, shell) => ["codex", ...args].map(arg => quoted(arg, /powershell|pwsh/i.test(shell))).join(" ");
 
-// The chat id Codex prints as it closes. `before`: the text while it ran, which can hold an older one.
-export function closedChat(before, after) {
-  const count = text => text.split(HINT).length;
-  if (count(after) <= count(before)) return null;
-  return after.slice(after.lastIndexOf(HINT)).match(/codex resume ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/)?.[1] ?? null;
+// The chat id Codex prints as it closes, when the chat has a message. An earlier Codex in the same shell
+// can have left one too, and the text read while Codex ran is no help: on the alternate screen it has no
+// history. So only the rest of what Codex 0.180 prints ("Or run codex resume --all and select …") and the
+// prompt may follow it: a line, or more when it is the chat that was `open`.
+export function closedChat(text, open = null) {
+  const at = text.lastIndexOf(HINT);
+  const [, id, after = ""] = (at < 0 ? "" : text.slice(at)).match(/codex resume ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})([^]*)/) ?? [];
+  const rest = after.replace(/^\s*Or run codex resume [^\n]*/, "");
+  if (!id || /(^|[\s>$#%❯])codex(\.exe)?(\s|$)/im.test(rest)) return null;
+  return id === open || rest.split("\n").filter(line => line.trim()).length <= 1 ? id : null;
 }
 
-export async function reopen({ terminal, acct, change, hc, wait = sleep }) {
+export async function reopen({ terminal, acct, change, hc, chatOf = async () => null, wait = sleep }) {
   if (!/^t[0-9a-z]+$/i.test(terminal ?? "")) throw fail("Only Codex on this computer can change accounts here.");
   const get = async () => JSON.parse(await hc(["get", terminal, "--json"]));
   const runs = info => info.status?.app === "codex";
   // "error" is a turn that failed, as at a usage limit: the time a change is wanted most.
   const busy = info => ["working", "blocked"].includes(info.status?.state);
+  const open = await chatOf(terminal).catch(() => null);
   const start = await get();
   if (start.state !== "live" || !runs(start)) throw fail("Codex is not running in that tab any more.");
   if (busy(start)) throw fail("Codex is busy. Wait until it finishes or answer its question, then try again.");
-  const before = await hc(["read", terminal, "--lines", "5000"]);
   await change();
   let now = start;
   const settle = async (test, ms) => {
@@ -68,7 +74,7 @@ export async function reopen({ terminal, acct, change, hc, wait = sleep }) {
   }
   if (now.state !== "live") throw fail("The tab closed with Codex. Open the chat again with codex resume.");
   if (!closed(now)) throw fail("The account is changed, but Codex did not close. Close it yourself and run codex resume.");
-  const chat = closedChat(before, await hc(["read", terminal, "--lines", "5000"]));
+  const chat = closedChat(await hc(["read", terminal, "--lines", "5000"]), open);
   const options = startOptions(start.foreground?.argv ?? []);
   await hc(["send", terminal, commandLine(chat ? [...options, "resume", chat] : options, now.foreground?.name ?? "")]);
   if (!await settle(runs, 20_000)) throw fail("The account is changed, but Codex did not start again. Look at the tab.");
@@ -80,14 +86,17 @@ export async function open({ space, argv, acct, change, hc, app, wait = sleep })
   await change();
   const made = JSON.parse(await app(["do", "tab.new", "--space", space, "--argv", JSON.stringify(argv)]));
   if (!made.terminal) throw fail(made.error ?? "Couldn’t open the tab.");
+  let started = false;
   // Codex reads the login as it starts: nothing may change it before that.
-  for (let left = 20_000; left > 0; left -= 300) {
+  for (let left = 20_000; left > 0 && !started; left -= 300) {
     await wait(300);
     const info = JSON.parse(await hc(["get", made.terminal, "--json"]));
     if (info.state !== "live") break;
     // It reports its trust question too. The label holds for this Codex only (agent-session.mjs).
-    if (info.status?.app === "codex" || info.reported) { await hc(["label", made.terminal, `${LABEL}=${acct}`, `codex.pid=${info.foreground?.pid ?? ""}`]); break; }
+    started = info.status?.app === "codex" || Boolean(info.reported);
+    if (started) await hc(["label", made.terminal, `${LABEL}=${acct}`, `codex.pid=${info.foreground?.pid ?? ""}`]);
   }
+  if (!started) throw fail("The account is changed, but Codex did not start in the new tab. Look at the tab.");
   return { terminal: made.terminal };
 }
 
@@ -102,7 +111,7 @@ async function main() {
   };
   try {
     const terminal = value("--terminal");
-    const done = terminal ? await reopen({ terminal, acct, change, hc }) : await open({ space: value("--space"), argv: JSON.parse(value("--argv")), acct, change, hc, app });
+    const done = terminal ? await reopen({ terminal, acct, change, hc, chatOf: async t => (await look(t)).id }) : await open({ space: value("--space"), argv: JSON.parse(value("--argv")), acct, change, hc, app });
     console.log(JSON.stringify({ ok: true, switched, ...done }));
   } catch (error) {
     console.log(JSON.stringify({ ok: false, switched, error: error?.say ? error.message : "Couldn’t change the Codex account." }));

@@ -17,7 +17,9 @@ function setup(request, doc) {
 test("a request runs once, and the new sign-in shows at once", async () => {
   const s = setup({ acct: "b", name: "Work", terminal: "t1", at: Date.now() }, { ok: true, switched: true });
   await s.go();
-  assert.deepEqual(plain(s.calls), [["node", ["/home/mods/agent-usage/codex-tab.mjs", "--acct", "b", "--terminal", "t1"], { timeout: 90000 }, { terminal: "t1" }]]);
+  const { at } = s.calls[0].pop();
+  assert.ok(Date.now() - at < 60_000, "the mark says since when");
+  assert.deepEqual(plain(s.calls), [["node", ["/home/mods/agent-usage/codex-tab.mjs", "--acct", "b", "--terminal", "t1"], { timeout: 90000 }]]);
   assert.equal(s.store["agent-usage.pollSources"].codexLogin, "b");
   assert.deepEqual(plain(s.store["agent-usage.pollSources"].quotas), [1]);
   assert.deepEqual([s.store["agent-usage.codexRequest"], s.store["agent-usage.codexBusy"], s.view.codexBusy, s.notes[0].title], [null, null, false, "Codex now uses Work"]);
@@ -37,4 +39,10 @@ test("an old request is dropped, and a failure is said and leaves the sign-in sh
   const failed = setup({ acct: "b", terminal: "t1", at: Date.now() }, { ok: false, switched: false, error: "Codex is busy." });
   await failed.go();
   assert.deepEqual([failed.notes[0].body, failed.notes[0].level, failed.store["agent-usage.pollSources"].codexLogin], ["Codex is busy.", "error", "a"]);
+});
+
+test("a switch counts from now, also when the poll already named the account", async () => {
+  const s = setup({ acct: "a", terminal: "t1", at: Date.now() }, { ok: true, switched: true });
+  await s.go();
+  assert.ok(s.store["agent-usage.pollSources"].codexLoginAt > 0);
 });

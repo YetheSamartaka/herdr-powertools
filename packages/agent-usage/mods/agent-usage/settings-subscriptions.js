@@ -1,7 +1,7 @@
 import { h_flex, v_flex, InputState } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, home, run, settings, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, OMP_QUOTAS, OMP_QUOTA_NETWORK, ACCOUNT_NAMES, agentOn, agentOf } from "./usage-agents.js";
-import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, hasReading, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo } from "./subscriptions.js";
+import { settingsSources, POLL_SOURCES, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, accountReader, rowAccounts, accountName, cleanName, cliId, isCli, isCodexCli, pollReadings, pollNative, logInToMistral, SIDEBAR_HIDDEN, CODEX_PRIMARY, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, hasReading, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo, codexRowAccts, codexBusy, CODEX_WAIT } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import * as C from "./controls.js";
 import { button, caption, input, pathRow, row, section, toggle } from "./settings-ui.js";
@@ -243,8 +243,11 @@ export function subscriptionSettings(view, t, cx) {
       setShared(SIDEBAR_HIDDEN, withSidebarHidden(live, id, acctOf(id), quotas, !sidebarHides(live, id, acctOf(id), quotas)));
     });
   const acctOf = id => (id === "codex" ? codexRowAcct() : sources.get(id)?.acct) ?? null;
+  // Among the rows that are drawn: a source merged or linked into another one has none.
+  const rowAccts = codexRowAccts(codexValue, limits.quotas ?? [], prefs);
+  const drawn = ["codex", ...[...sources.keys()].filter(sid => codexAccountRow(sid) && !destination(sid) && !merged(sid))];
   const isPrimary = id => id === primaryRow(prefs.codexPrimary,
-    ["codex", ...[...sources.keys()].filter(sid => codexAccountRow(sid))].map(sid => [sid, acctOf(sid)]), quotas);
+    drawn.map(sid => [sid, acctOf(sid) ?? (sid === "codex" ? null : rowAccts.get(sid))]), quotas);
   const primaryChoice = id => !codexAccountRow(id) ? null : button(t, "primary-" + id,
     isPrimary(id) ? "Primary" : "Set primary", () => setShared(CODEX_PRIMARY, codexKey(id, acctOf(id))), null, isPrimary(id));
   const loginAcct = () => localCodexLogin;
@@ -266,6 +269,7 @@ export function subscriptionSettings(view, t, cx) {
     if (!canSwitchTo(q.acct, quotas)) return null;
     return button(t, "switch-" + id, view.codexSwitchBusy === id ? "Switching…" : "Use this account", cx => {
       if (checking() || view.codexSwitchBusy) return;
+      if (codexBusy(shared)) { view.codexSwitchError = CODEX_WAIT; cx.notify(); return; }
       view.codexSwitchBusy = id;
       view.codexSwitchError = null;
       cx.notify();

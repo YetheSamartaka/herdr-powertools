@@ -364,6 +364,38 @@ test("online permissions are independent, revocable and gated by the agent on ev
   assert.deepEqual(Array.from(mod.weekly()), []);
 });
 
+test("the settings mark one drawn row Primary, and switch no account while a tab changes it", async () => {
+  const acctA = acct(1), acctB = acct(2), week = { pct: 10, resets };
+  const saved = (account, acct) => ({ v: 1, source: "vscode", provider: "codex", account, acct, label: "Codex · " + account, at: now, week });
+  const other = source => ({ v: 1, source, provider: "codex", account: "b", acct: acctB, at: now, week });
+  const quotas = [other("pi"), other("omp"), saved("a", acctA), saved("b", acctB)], head = quotaId(quotas[1]);
+  const state = { "agent-usage.limits": { quotas, codexLogin: acctA }, [subscriptions.CODEX_PRIMARY]: "acct:" + acctB };
+  const buttons = new Map(), ran = [], view = {}, node = new Proxy({}, { get: () => () => node }), el = () => node;
+  const { subscriptionSettings } = functionsFrom(new URL("settings-subscriptions.js", import.meta.url),
+    { ...mode, ...subscriptions, ...registry, h_flex: el, v_flex: el, section: el, pathRow: el, caption: el, row: el, toggle: el,
+      button: (_t, id, label, click) => { buttons.set(id, { label, click }); return node; },
+      shared: key => state[key], setShared: (key, value) => { state[key] = value; }, checking: () => false, settings: () => ({}),
+      exec: async (...call) => { ran.push(call); return { code: 0, stdout: '{"ok":true}' }; },
+      home: () => "/demo", appHome: () => "/demo", app: () => null }, ["subscriptionSettings"]);
+  const labels = () => { buttons.clear(); subscriptionSettings(view, {}); return [...buttons].filter(([id]) => id.startsWith("primary-")).map(([id, b]) => [id.slice(8), b.label]); };
+  assert.deepEqual(labels(), [["codex", "Set primary"], [head, "Primary"]]);
+  state[subscriptions.CODEX_PRIMARY] = quotaId(quotas[3]); // a row id from before
+  assert.deepEqual(labels(), [["codex", "Set primary"], [head, "Primary"]]);
+  const { cx, settle } = events(), use = async () => { labels(); buttons.get("switch-" + head).click(cx); await settle(); };
+  state[subscriptions.CODEX_BUSY] = { terminal: "t1", at: Date.now() };
+  await use();
+  assert.deepEqual([ran.length, view.codexSwitchError], [0, subscriptions.CODEX_WAIT]);
+  state[subscriptions.CODEX_BUSY] = { terminal: "t1", at: Date.now() - 200_000 };
+  await use();
+  assert.deepEqual([ran.length, view.codexSwitchError], [1, null]);
+});
+
+test("a saved account keeps its row's account beside an online reading of another one", () => {
+  const qA = { source: "vscode", provider: "codex", account: "a", acct: acct(1), week: { pct: 1 } }, cli = { source: "CLI", provider: "codex", key: "k", acct: acct(2), week: { pct: 2 } };
+  const rows = subscriptions.codexRowAccts(null, [qA], { codexSources: [cli] });
+  assert.deepEqual([...rows], [[quotaId(qA), acct(1)], [quotaId(cli), acct(2)]]);
+});
+
 test("the standalone controls use the settings keys and require a second click to link", () => {
   const dashboard = "agent-usage.limits";
   const state = { [dashboard]: { quotas: [pi] } }, controls = new Map(), details = new Map(), viewState = {};
@@ -2235,6 +2267,24 @@ test("dashboard Hide names immediately masks saved Codex account labels and swit
   assert.equal(primary(acctA), quotaId(qB));
   state[subscriptions.CODEX_PRIMARY] = "q:codex:vscode:gone-333333";
   assert.equal(primary(acctA), "codex");
+  // Read by omp too and linked: the row of the link's end is the one drawn.
+  const omp = { ...qB, source: "omp", account: "b", label: undefined, email: undefined };
+  state[QUOTA_LINKS] = { [quotaId(omp)]: quotaId(qB) };
+  for (const key of ["acct:" + acctB, quotaId(qB), quotaId(omp)]) {
+    state[subscriptions.CODEX_PRIMARY] = key;
+    mod.snap = { ...mod.snap, quotas: [qA, omp, qB] };
+    assert.equal(mod.primaryCodex(), quotaId(qB));
+    assert.equal(mod.focused(), quotaId(qB));
+  }
+  state[QUOTA_LINKS] = {};
+  state[subscriptions.CODEX_PRIMARY] = "codex";
+  primary(acctA);
+  // Not while a tab changes the login: its Codex has not read it yet.
+  state[subscriptions.CODEX_BUSY] = { terminal: null, at: Date.now() };
+  await mod.useCodexAccount(quotaId(qB), events().cx);
+  assert.equal(calls.length, 1);
+  assert.equal(mod.switchError, subscriptions.CODEX_WAIT);
+  state[subscriptions.CODEX_BUSY] = null;
   mod.hideFromSidebar("codex");
   assert.deepEqual({ ...state[subscriptions.SIDEBAR_HIDDEN] }, { ["acct:" + acctA]: true });
   primary(acctB);

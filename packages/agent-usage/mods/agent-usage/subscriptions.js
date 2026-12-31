@@ -16,6 +16,15 @@ export const SIDEBAR_HIDDEN = "agent-usage.sidebarHidden";
 export const SIDEBAR_COPILOT_FREE = "agent-usage.sidebarCopilotFree";
 export const SIDEBAR_FORECAST = "agent-usage.sidebarForecast";
 export const HIDE_CODEX_EMAILS = "agent-usage.hideCodexEmails";
+// What a menu of the tab bar asks for ({ acct, name, at } with a terminal, or a space and argv), and the
+// change `tabs-names` runs for it ({ terminal, at }, codex-request.js): a menu's own work ends as it closes.
+export const CODEX_REQUEST = "agent-usage.codexRequest";
+export const CODEX_BUSY = "agent-usage.codexBusy";
+export const CODEX_WAIT = "A Codex tab is changing accounts. Wait until it has started, then try again.";
+// Nothing else may change the login until that Codex has read it. Shared state is kept on disk, so a mark
+// left by a Herdr that quit meanwhile ends by itself, after the longest a change can take.
+export const codexBusy = (shared, now = Date.now()) =>
+  now - (shared(CODEX_BUSY)?.at ?? 0) < 100_000 || now - (shared(CODEX_REQUEST)?.at ?? 0) < 15_000;
 const codexEnabled = shared => shared(CODEX_QUOTA_NETWORK) === true && agentOn(shared, "codex");
 // The owner's names for accounts, by account key (accountReader()).
 const NAME_MOST = 24;
@@ -214,10 +223,11 @@ export function withSidebarHidden(hidden, id, acct, quotas, hide) {
 // The row of the saved Primary among `rows` ([id, acct]), else the signed-in one: the account can be gone.
 export const primaryRow = (key, rows, quotas) =>
   rows.find(([id, acct]) => isCodexKey(key, id, acct, quotas))?.[0] ?? "codex";
-// The account of each Codex row that names one, by row id.
+// The account of each Codex row that names one, by row id. Online readings have rows too.
 export function codexRowAccts(codex, quotas, prefs) {
-  const rows = new Map(hasAcct(codex) ? [["codex", codex.acct]] : []), groups = sourceGroups({ codex }, quotas, prefs);
-  for (const q of quotas) {
+  const all = [...quotas, ...(prefs?.codexSources ?? [])];
+  const rows = new Map(hasAcct(codex) ? [["codex", codex.acct]] : []), groups = sourceGroups({ codex }, all, prefs);
+  for (const q of all) {
     const { id } = groups.get(quotaId(q));
     if (q.provider === "codex" && hasAcct(q) && !rows.has(id)) rows.set(id, q.acct);
   }

@@ -52,7 +52,7 @@ import { collectorPath, runLocal, runLocalScript } from "./local-run.js";
 import { prepareRemote, runRemote } from "./remote-run.js";
 import { RULES, PRICES, SEEN, cleanRules, cleanPrices, rulesSig, seen as seenList } from "./model-rules.js";
 import { AGENTS as AGENT_LIST, AGENT_IDS, QUOTA_AGENT_IDS, agentOf, agentsOn, COLLECT_DEVCONTAINERS, onlineSupport } from "./usage-agents.js";
-import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo } from "./subscriptions.js";
+import { beginCheck, beginClaudeCheck, beginCodexCheck, codexFiveHour, hasReading, hostName, quotaPrefs, quotaFlags, quotaId, subscriptionName, rowNames, collectionKey, linkedViewAt, visibleAgy, POLL_SOURCES, CODEX_PRIMARY, SIDEBAR_HIDDEN, HIDE_CODEX_EMAILS, codexAccountRow, withCodexLogin, codexKey, sidebarHides, withSidebarHidden, primaryRow, canSwitchTo, codexRowAccts, codexBusy, CODEX_WAIT } from "./subscriptions.js";
 import { simpleMode, modeRevision } from "./usage-mode.js";
 import { compactView } from "./compact.js";
 import UsageSettings from "./settings.js";
@@ -1311,7 +1311,7 @@ export default class Usage extends View {
     const allHidden = !displayed.length && !waiting.length && resets.size > 0;
     for (const id of ids) if (!visible(id)) delete weeks[id];
     const worst = byDanger(displayed.filter(r => r.week))[0]?.agent ?? Object.keys(weeks)[0] ?? "claude";
-    this.memo = { key, expires, verdicts: verdicts.filter(v => visible(v.agent)), rulers: displayed, waiting, worst, weeks, allHidden };
+    this.memo = { key, expires, verdicts: verdicts.filter(v => visible(v.agent)), rulers: displayed, waiting, worst, weeks, allHidden, codex: native.codex };
     return this.memo;
   }
 
@@ -1325,11 +1325,12 @@ export default class Usage extends View {
     return this.reading().worst;
   }
 
-  // The row of the account marked Primary: a switch can move the account to another row.
+  // The row of the account marked Primary: a switch can move the account to another row. Only a row that
+  // is drawn: a source merged or linked into another one has none.
   primaryCodex() {
-    const quotas = this.snap?.quotas ?? [];
-    const ids = ["codex", ...quotas.filter((q) => q?.provider === "codex").map(quotaId)];
-    return primaryRow(quotaPrefs(shared).codexPrimary, ids.map((id) => [id, this.codexRowAcct(id)]), quotas);
+    const quotas = this.snap?.quotas ?? [], prefs = quotaPrefs(shared), { weeks, codex } = this.reading();
+    const accts = codexRowAccts(codex, quotas, prefs), ids = Object.keys(weeks).filter((id) => id !== "codex" && codexAccountRow(id));
+    return primaryRow(prefs.codexPrimary, ["codex", ...ids].map((id) => [id, this.codexRowAcct(id) ?? (id === "codex" ? null : accts.get(id))]), quotas);
   }
 
   setCodexPrimary(id) {
@@ -1392,6 +1393,7 @@ export default class Usage extends View {
     if (checking() || !codexAccountRow(id) || this.signedInCodex(id) || this.switchBusy) return;
     const acct = this.codexRowAcct(id);
     if (!acct) { this.switchError = "That Codex account has no saved sign-in."; cx.notify(); return; }
+    if (codexBusy(shared)) { this.switchError = CODEX_WAIT; cx.notify(); return; }
     this.switchBusy = id;
     this.switchAsk = null;
     this.switchError = null;

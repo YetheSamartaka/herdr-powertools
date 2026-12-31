@@ -44,6 +44,13 @@ test("an old request is dropped, and a failure is said and leaves the sign-in sh
   assert.deepEqual([failed.notes[0].body, failed.notes[0].level, failed.store["agent-usage.pollSources"].codexLogin], ["Codex is busy.", "error", "a"]);
 });
 
+test("the mark of another change that began meanwhile stays", async () => {
+  const s = setup({ acct: "b", terminal: "t1", at: Date.now() }, { ok: true, switched: true });
+  Object.defineProperty(s.calls, "push", { value: () => { s.store["agent-usage.codexBusy"] = { terminal: null, at: 5, ms: 20_000 }; } });
+  await s.go();
+  assert.equal(s.store["agent-usage.codexBusy"].at, 5);
+});
+
 test("a switch counts from now, also when the poll already named the account", async () => {
   const s = setup({ acct: "a", terminal: "t1", at: Date.now() }, { ok: true, switched: true });
   await s.go();

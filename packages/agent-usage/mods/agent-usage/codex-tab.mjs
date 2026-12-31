@@ -16,8 +16,9 @@ const fail = message => Object.assign(new Error(message), { say: true });
 
 // Without these hc marks the text as another terminal's message.
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^HC_(SCOPE|TERMINAL_)/.test(name)));
-const program = (cmd, args) => new Promise((done, stop) =>
-  execFile(cmd, args, { env, windowsHide: true, timeout: 15_000, maxBuffer: 64_000_000 }, (error, stdout) => error ? stop(error) : done(stdout)));
+const CALL_MS = 15_000;
+const program = (cmd, args, timeout = CALL_MS) => new Promise((done, stop) =>
+  execFile(cmd, args, { env, windowsHide: true, timeout: Math.max(1, Math.round(timeout)), maxBuffer: 64_000_000 }, (error, stdout) => error ? stop(error) : done(stdout)));
 
 // The options Codex was started with. A chat id, a prompt and "resume" are left out.
 const VALUED = new Set(["-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "--enable", "--disable", "--local-provider", "-C", "--cd", "--add-dir"]);
@@ -31,8 +32,27 @@ export function startOptions(argv) {
   return out.includes("--no-daemon") ? out : ["--no-daemon", ...out];
 }
 
-const quoted = (arg, powershell) => /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", powershell ? "''" : "'\\''")}'`;
-export const commandLine = (args, shell) => ["codex", ...args].map(arg => quoted(arg, /powershell|pwsh/i.test(shell))).join(" ");
+// Command Prompt groups with double quotes only. Inside them "" is one, and backslashes before one count double.
+const quoted = (arg, shell) => /^[\w@%+=:,./-]+$/.test(arg) ? arg
+  : /(^|[\\/])cmd(\.exe)?$/i.test(shell) ? `"${arg.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, "$&$&")}"`
+  : `'${arg.replaceAll("'", /powershell|pwsh/i.test(shell) ? "''" : "'\\''")}'`;
+export const commandLine = (args, shell) => ["codex", ...args].map(arg => quoted(arg, shell)).join(" ");
+
+// Asks every 300 ms until `test` holds, for `ms` of real time: a slow answer counts too. `get` gets the
+// time left. One that fails is asked again. → the last answer, null without one, and whether it held
+async function poll(get, test, ms, { wait, clock }) {
+  const end = clock() + ms;
+  let info = null;
+  for (;;) {
+    await wait(300);
+    const left = end - clock();
+    if (left <= 0) return { info, held: false };
+    try { info = await get(left); } catch { continue; }
+    if (test(info)) return { info, held: true };
+    if (info.state !== "live") return { info, held: false };
+  }
+}
+const realClock = () => performance.now();
 
 // The chat id Codex prints as it closes, when the chat has a message. An earlier Codex in the same shell
 // can have left one too, and the text read while Codex ran is no help: on the alternate screen it has no
@@ -48,9 +68,9 @@ export function closedChat(text, open = null) {
   return open ? null : false;
 }
 
-export async function reopen({ terminal, acct, change, hc, chatOf = async () => null, wait = sleep }) {
+export async function reopen({ terminal, acct, change, hc, chatOf = async () => null, wait = sleep, clock = realClock }) {
   if (!/^t[0-9a-z]+$/i.test(terminal ?? "")) throw fail("Only Codex on this computer can change accounts here.");
-  const get = async () => JSON.parse(await hc(["get", terminal, "--json"]));
+  const get = async ms => JSON.parse(await hc(["get", terminal, "--json"], ms));
   const runs = info => info.status?.app === "codex";
   // "error" is a turn that failed, as at a usage limit: the time a change is wanted most.
   const busy = info => ["working", "blocked"].includes(info.status?.state);
@@ -61,12 +81,9 @@ export async function reopen({ terminal, acct, change, hc, chatOf = async () => 
   await change();
   let now = start;
   const settle = async (test, ms) => {
-    for (let left = ms; left > 0; left -= 300) {
-      await wait(300);
-      now = await get();
-      if (now.state !== "live" || test(now)) return test(now);
-    }
-    return false;
+    const { info, held } = await poll(get, test, ms, { wait, clock });
+    now = info ?? now;
+    return held;
   };
   const closed = info => !runs(info) && info.foreground?.name !== start.foreground?.name;
   // The first presses close a dialog and clear a draft, if there is one.
@@ -85,27 +102,24 @@ export async function reopen({ terminal, acct, change, hc, chatOf = async () => 
   return { terminal, fresh: !chat };
 }
 
-export async function open({ space, argv, acct, change, hc, app, wait = sleep }) {
+export async function open({ space, argv, acct, change, hc, app, wait = sleep, clock = realClock }) {
   await change();
   const made = JSON.parse(await app(["do", "tab.new", "--space", space, "--argv", JSON.stringify(argv)]));
   if (!made.terminal) throw fail(made.error ?? "Couldn’t open the tab.");
-  let started = false;
-  // Codex reads the login as it starts: nothing may change it before that.
-  for (let left = 20_000; left > 0 && !started; left -= 300) {
-    await wait(300);
-    const info = JSON.parse(await hc(["get", made.terminal, "--json"]));
-    if (info.state !== "live") break;
-    // It reports its trust question too. The label holds for this Codex only (agent-session.mjs).
-    started = info.status?.app === "codex" || Boolean(info.reported);
-    if (started) await hc(["label", made.terminal, `${LABEL}=${acct}`, `codex.pid=${info.foreground?.pid ?? ""}`]);
-  }
-  if (!started) throw fail("The account is changed, but Codex did not start in the new tab. Look at the tab.");
+  // Codex reads the login as it starts: nothing may change it before that. It reports its trust question too.
+  const { info, held } = await poll(async ms => JSON.parse(await hc(["get", made.terminal, "--json"], ms)),
+    info => info.state === "live" && (info.status?.app === "codex" || Boolean(info.reported)), 20_000, { wait, clock });
+  // The label holds for this Codex only (agent-session.mjs).
+  if (held) await hc(["label", made.terminal, `${LABEL}=${acct}`, `codex.pid=${info.foreground?.pid ?? ""}`]);
+  if (!held) throw fail("The account is changed, but Codex did not start in the new tab. Look at the tab.");
   return { terminal: made.terminal };
 }
 
 async function main() {
   const value = name => { const i = process.argv.indexOf(name); return i < 0 ? null : process.argv[i + 1] ?? null; };
-  const acct = value("--acct"), hc = args => program("hc", args), app = args => program("herdr-app", args);
+  // Done before codex-request.js gives up at 90 s, so that it hears what happened.
+  const end = performance.now() + 80_000, left = (ms = CALL_MS) => Math.min(ms, CALL_MS, end - performance.now());
+  const acct = value("--acct"), hc = (args, ms) => program("hc", args, left(ms)), app = args => program("herdr-app", args, left());
   let switched = false;
   const change = async () => {
     const result = await switchCodexAccount(acct);

@@ -3903,7 +3903,8 @@ function codexLate(l, readings, now) {
 // A reading of codexResult() as a quota source has it: { at, week, fiveHour }, null without either.
 function codexLast(r) {
   const of = (w, hours) => (w ? savedWindow(w.pct, w.resets, r.at, hours) : null);
-  const week = of(r?.week, 168), fiveHour = of([r?.primary, r?.secondary].find((w) => w?.windowMinutes === 300), 5);
+  // Around a reset both slots can be a five-hour window, one of them over.
+  const week = of(r?.week, 168), fiveHour = [r?.primary, r?.secondary].filter((w) => w?.windowMinutes === 300).map((w) => of(w, 5)).find(Boolean);
   return week || fiveHour ? { at: r.at, ...(week && { week }), ...(fiveHour && { fiveHour }) } : null;
 }
 
@@ -3995,7 +3996,7 @@ function claudeHistory(h, limits) {
 const QUOTA_FILES = 32;
 const QUOTA_BYTES = 8192;
 const quotaKey = q => [q.source, q.provider, q.account ?? ''].join(':');
-const QUOTA_TRAIL = Symbol('quotaTrail'); // a file's week.trail, for its history only
+const QUOTA_TRAIL = Symbol('quotaTrail'); // a file's week.trail, or a saved Codex account's own, for its history only
 
 function quotaObservation(q, now) {
   const slug = s => typeof s === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(s);
@@ -4067,13 +4068,15 @@ function savedWindow(pct, resets, at, hours) {
 // `others`: limits.json's `codexOthers`, whose newer reading of a signed-out account takes the place of
 // the index's. The signed-in one's is the built-in Codex row's.
 function readCodexAccounts(home, now, loginAcct = null, customHome = false, others = null) {
-  let doc;
+  let doc, fd;
   try {
-    const file = vscodeCodexIndex(home, customHome);
-    const st = fs.statSync(file);
+    // One open file from the check to the read: VS Code can replace it in between.
+    fd = fs.openSync(vscodeCodexIndex(home, customHome), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    const st = fs.fstatSync(fd);
     if (!st.isFile() || st.size > 8_000_000) return [];
-    doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    doc = JSON.parse(fs.readFileSync(fd, 'utf8'));
   } catch { return []; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
   const prepared = [];
   for (const a of Array.isArray(doc?.accounts) ? doc.accounts : []) {
     const q = a?.quotaSummary;
@@ -4116,12 +4119,15 @@ function readCodexAccounts(home, now, loginAcct = null, customHome = false, othe
     const reading = { v: 1, source: 'vscode', provider: 'codex', account: unique, at: p.at,
       label: `Codex · ${shown}`, ...(p.week && { week: p.week }), ...(p.fiveHour && { fiveHour: p.fiveHour }) };
     if (acct) reading.acct = acct;
-    const last = acct && acct !== loginAcct ? plain(plain(others)[acct]).last : null;
+    const kept = acct && acct !== loginAcct ? plain(plain(others)[acct]) : {}, last = kept.last;
     if (last?.at > reading.at && last.at <= now && (last.week || last.fiveHour)) {
       delete reading.week;
       delete reading.fiveHour;
       Object.assign(reading, structuredClone(last)); // its history is added to it (sampledWeek())
     }
+    // Its own replies' points of this week: a reset of the limit they confirmed stays one.
+    const own = reading.week && Object.keys(plain(kept.weeks)).find((k) => Math.abs(Number(k) - reading.week.resets) <= CODEX_JITTER_MS);
+    if (own) Object.defineProperty(reading, QUOTA_TRAIL, { value: pairs(kept.weeks[own]).filter((p) => p[0] <= reading.at) });
     // Additional sources identify the stored personal or work account by its email.
     if (typeof p.a.email === 'string' && p.a.email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.a.email)) {
       reading.email = p.a.email;

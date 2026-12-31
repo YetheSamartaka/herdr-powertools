@@ -268,8 +268,12 @@ export default class Menu {
         .when(Boolean(r.rule), (el) => el.child(div().mx(7).my(4).h(1).bg(t.border)))
         .child(r.section
           ? div().px(8).pt(3).pb(4).text_size(11).text_color(t.dim).child(r.section)
-          : h_flex()
-            .id(`mi-${i}`)
+          // A control, so that a screen reader hears it. The menu keeps the keyboard, also after a click that
+          // leaves it open: no row is a tab stop, or Enter would run that one and not the marked one.
+          : C.control(t, `mi-${i}`, (cx) => { choose(r, cx); if (r.fold) this.handle.focus(); cx.notify(); },
+            { name: [r.label, r.fold && (r.open ? "open" : "closed"), r.hint].filter(Boolean).join(", "), role: "menu_item", hover: (s) => s.bg(t.hover) })
+            .tab_stop(false)
+            .w_full()
             .h(ROW)
             .pl(r.inside ? 8 + INDENT : 8)
             .pr(8)
@@ -279,8 +283,6 @@ export default class Menu {
             .justify_between()
             .text_color(t.foreground)
             .when(choices[at] === r, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { choose(r, cx); cx.notify(); })
             .child(svg(icon(r.icon)).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(r.label))
             .child(r.fold ? C.chevron(t, r.open) : div().max_w(112).truncate().text_size(11).text_color(t.dim).child(r.hint ?? "")));

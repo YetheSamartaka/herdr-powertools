@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { startOptions, commandLine, closedChat, open, reopen } from "./codex-tab.mjs";
 const id = "11111111-2222-4333-8444-555555555555", old = "11111111-0000-4333-8444-555555555555";
 // As Codex 0.180 prints it.
@@ -10,7 +14,21 @@ test("options are kept, a chat id and a prompt are not", () => {
   assert.deepEqual(startOptions(["node", js]), ["--no-daemon"]);
   assert.deepEqual(startOptions(["node", js, "--oss", "--local-provider", "ollama", "--model", "qwen3", "-i", "a.png"]), ["--no-daemon", "--oss", "--local-provider", "ollama", "--model", "qwen3"]);
   assert.equal(commandLine(["-c", "a='b c'"], "powershell.exe"), "codex -c 'a=''b c'''");
+  assert.equal(commandLine(["-C", "C:\\my code\\", "-c", 'a="b c"', "-m", "x"], "cmd.exe"), 'codex -C "C:\\my code\\\\" -c "a=""b c""" -m x');
   assert.equal(commandLine(["-c", "a='b c'"], "bash"), "codex -c 'a='\\''b c'\\'''");
+});
+test("Command Prompt hands every option on as it was", { skip: process.platform !== "win32" }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-cmd-"));
+  try {
+    // As npm installs Codex: a batch file that passes its arguments on.
+    fs.writeFileSync(path.join(dir, "say.js"), "console.log(JSON.stringify(process.argv.slice(2)))");
+    fs.writeFileSync(path.join(dir, "say.cmd"), `@"${process.execPath}" "%~dp0say.js" %*\r\n`);
+    const args = ["-C", "C:\\my code\\app\\", "-c", 'model="a b"', "-c", 'x="a & b"', "-c", "it's=1", "resume", id];
+    // By its own path: the name alone could start the Codex installed here.
+    const line = commandLine(args, "cmd.exe").replace(/^codex/, `"${path.join(dir, "say.cmd")}"`);
+    const said = execFileSync("cmd.exe", ["/d", "/s", "/c", `"${line}"`], { encoding: "utf8", windowsVerbatimArguments: true });
+    assert.deepEqual(JSON.parse(said), args);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 test("only the id printed as Codex closed is taken", () => {
   assert.equal(closedChat("PS C:\\x> "), null);
@@ -31,7 +49,7 @@ test("only the id printed as Codex closed is taken", () => {
 });
 // A terminal that closes Codex after `presses` presses.
 function fake({ state = "idle", presses = 1, chat = id } = {}) {
-  const calls = [], t = { on: true, state };
+  const calls = [], t = { on: true, state }; let ms = 0;
   const hc = async args => {
     calls.push(args.join(" "));
     if (args[0] === "get") return JSON.stringify({ state: "live", status: t.on ? { app: "codex", state: t.state } : null, foreground: t.on ? { pid: 9, name: "node.exe", argv: ["node", "codex.js", "--no-daemon"] } : { name: "powershell.exe" } });
@@ -40,7 +58,7 @@ function fake({ state = "idle", presses = 1, chat = id } = {}) {
     if (args[0] === "send") t.on = true;
     return "";
   };
-  return { calls, hc, wait: async () => {} };
+  return { calls, hc, wait: async more => { ms += more; }, clock: () => ms };
 }
 test("a chat reopens in its tab, also at a usage limit, or with a draft or a dialog open", async () => {
   for (const [presses, state] of [[1, "idle"], [2, "done"], [3, "error"]]) {
@@ -78,9 +96,9 @@ test("a chat that can't be told from an older one is never replaced by a new one
 });
 test("a new tab is done once Codex runs in it, and says when it never does", async () => {
   const run = async info => {
-    const labels = [];
+    const labels = []; let ms = 0;
     const hc = async args => args[0] === "get" ? JSON.stringify(info) : (labels.push(args.join(" ")), "");
-    const result = await open({ space: "s1", argv: ["codex"], acct: "a", change: async () => {}, hc, app: async () => '{"terminal":"t9"}', wait: async () => {} }).catch(error => error.message);
+    const result = await open({ space: "s1", argv: ["codex"], acct: "a", change: async () => {}, hc, app: async () => '{"terminal":"t9"}', wait: async more => { ms += more; }, clock: () => ms }).catch(error => error.message);
     return [result, labels];
   };
   assert.deepEqual(await run({ state: "live", status: { app: "codex" }, foreground: { pid: 9 } }), [{ terminal: "t9" }, ["label t9 codex.account=a codex.pid=9"]]);
@@ -90,4 +108,12 @@ test("a new tab is done once Codex runs in it, and says when it never does", asy
     assert.match(said, /did not start in the new tab/);
     assert.deepEqual(labels, []);
   }
+});
+test("a slow answer counts as time too, and one that fails is asked again", async () => {
+  let ms = 0, asked = 0; const limits = [];
+  const slow = async (args, left) => { if (args[0] !== "get") return ""; asked++; limits.push(left); ms += Math.min(left, 1500); if (asked === 1) throw new Error("timed out"); return JSON.stringify({ state: "live" }); };
+  const go = hc => open({ space: "s1", argv: ["codex"], acct: "a", change: async () => {}, hc, app: async () => '{"terminal":"t9"}', wait: async more => { ms += more; }, clock: () => ms });
+  await assert.rejects(go(slow), /did not start in the new tab/);
+  assert.ok(ms <= 20_300 && asked < 15, `${ms} ms, ${asked} questions`);
+  assert.ok(limits.every(left => left > 0 && left < 20_000) && limits.at(-1) < 2000);
 });

@@ -59,7 +59,7 @@ async function codex(home, pids, all, argv) {
     if (!rows.length && resumed) rows.push({ id: resumed, at: 0 });
     for (const row of rows.sort((a, b) => b.at - a.at)) {
       const thread = state.prepare("select rollout_path file, source from threads where id = ?").get(row.id);
-      if (thread && ["cli", "vscode"].includes(thread.source)) { id = row.id; file = thread.file; break; }
+      if (thread && ["cli", "vscode"].includes(thread.source)) { id = row.id; file = first([thread.file]); break; }
     }
   } catch {} finally { for (const db of open) db.close(); }
   return id && { app: "Codex", id, link: `codex://threads/${id}`, file };

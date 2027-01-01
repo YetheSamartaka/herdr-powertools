@@ -40,12 +40,14 @@ const sqlite = await import("node:sqlite").catch(() => null);
 test("a Codex chat is the last one its own process wrote about, not an earlier process's with its pid", { skip: !sqlite && "this Node has no node:sqlite" }, async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "session-")); t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, ".codex"));
-  const write = (name, sql) => { const db = new sqlite.DatabaseSync(path.join(home, ".codex", name)); db.exec(sql); db.close(); };
+  const write = (name, sql, ...row) => { const db = new sqlite.DatabaseSync(path.join(home, ".codex", name)); if (row.length) db.prepare(sql).run(...row); else db.exec(sql); db.close(); };
   const transcript = path.join(home, "x.jsonl"), other = id.replace("11111111", "22222222"), helper = id.replace("11111111", "33333333");
   write("logs_1.sqlite", `create table logs (thread_id text, process_uuid text, ts integer);
     insert into logs values ('${other}', 'pid:2:a', 1000), ('${helper}', 'pid:2:b', 2005)`);
   write("state_1.sqlite", `create table threads (id text, rollout_path text, source text);
-    insert into threads values ('${id}', '${transcript}', 'cli'), ('${other}', '/y.jsonl', 'cli'), ('${helper}', '/z.jsonl', 'subagent')`);
+    insert into threads values ('${other}', '/y.jsonl', 'cli'), ('${helper}', '/z.jsonl', 'subagent')`);
+  // Bound: the temporary folder's path can hold an apostrophe.
+  write("state_1.sqlite", "insert into threads values (?, ?, 'cli')", id, transcript);
   // Started within the second 2000: the log has whole seconds.
   const all = new Map([[1, { parent: 0, start: 10 }], [2, { parent: 1, start: 2_000_400 }]]), resumed = id.replace("11111111", "44444444");
   const found = (argv = ["codex", "resume", resumed]) => look("t1", { home, table: async () => all, hc: async () => JSON.stringify({ pid: 1, status: { app: "codex" }, foreground: { pid: 2, argv } }) });
